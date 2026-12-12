@@ -125,8 +125,9 @@ export function bendKey(bend: Note['bend']): string {
   return bend ? `${bend.semitones}${bend.release ? 'r' : ''}` : '';
 }
 
-/** An edited bar on a rebuilt line: its number and time signature from the new bar, and its
- *  beats moved across as the unedited beats moved from `original` to `fresh`. */
+/** An edited bar on a rebuilt line: its number from the new bar, its time signature and tempo
+ *  too unless the user changed them, and its beats moved across as the unedited beats moved
+ *  from `original` to `fresh`. */
 export function moveBeats(edit: Bar, original: Bar, fresh: Bar): Bar {
   const from = [0, ...original.beats.map((b) => b.x), 1];
   const to = [0, ...fresh.beats.map((b) => b.x), 1];
@@ -138,5 +139,11 @@ export function moveBeats(edit: Bar, original: Bar, fresh: Bar): Bar {
     const span = from[i + 1] - from[i];
     return span > 0 ? to[i] + ((x - from[i]) / span) * (to[i + 1] - to[i]) : to[i];
   };
-  return { ...edit, number: fresh.number, timeSignature: fresh.timeSignature, tempo: fresh.tempo, beats: edit.beats.map((b) => ({ ...b, x: move(b.x) })) };
+  return {
+    ...edit,
+    number: fresh.number,
+    timeSignature: edit.timeSignature?.join() === original.timeSignature?.join() ? fresh.timeSignature : edit.timeSignature,
+    tempo: edit.tempo === original.tempo ? fresh.tempo : edit.tempo,
+    beats: edit.beats.map((b) => ({ ...b, x: move(b.x) })),
+  };
 }

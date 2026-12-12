@@ -122,7 +122,7 @@ body { margin: 0; }
 /* Parsed notes are drawn just above each string line in blue, so they can be compared
    with the printed numbers underneath. */
 .parsed text { font-weight: 700; paint-order: stroke; stroke: #fff; stroke-width: 3px; }
-.parsed .fret { fill: #1565c0; }
+.parsed .fret, .parsed .time { fill: #1565c0; }
 .parsed .dur { fill: #7b1fa2; }
 .low-confidence .outline { fill: rgb(255 160 0 / 0.08); stroke: #ffa000; stroke-width: 2; stroke-dasharray: 6 3; pointer-events: none; }
 .review-button { cursor: pointer; pointer-events: all; }

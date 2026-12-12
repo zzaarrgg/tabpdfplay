@@ -93,6 +93,13 @@ describe('moving edits onto a redrawn bar', () => {
     expect(moved.beats.map((b) => b.x)).toEqual([0.1, expect.closeTo(0.3), 0.5]);
   });
 
+  it('keeps a time signature and tempo the user changed, and otherwise takes the new ones', () => {
+    const as = (ts: [number, number] | null, tempo: number | null) => ({ ...bar(1, [0.2]), timeSignature: ts, tempo });
+    expect(moveBeats(as([12, 8], 90), as([13, 8], null), as([13, 8], null))).toMatchObject({ timeSignature: [12, 8], tempo: 90 });
+    expect(moveBeats(as([13, 8], null), as([13, 8], null), as([12, 8], 100))).toMatchObject({ timeSignature: [12, 8], tempo: 100 });
+    expect(moveBeats(as(null, null), as([13, 8], null), as([13, 8], null)).timeSignature).toBeNull();
+  });
+
   it('leaves positions alone if the bars no longer match', () => {
     const moved = moveBeats(bar(1, [0.2, 0.4]), bar(1, [0.2]), bar(1, [0.1, 0.5]));
     expect(moved.beats.map((b) => b.x)).toEqual([0.2, 0.4]);

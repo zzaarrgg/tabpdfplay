@@ -233,12 +233,18 @@ function ProblemBar({ bar, system: s }: { bar: ScoreBar; system: SystemRef }) {
 }
 
 /** Draws what was parsed so it can be compared with the image: fret numbers just above
- *  their string line, and each beat's duration in the rhythm row. */
+ *  their string line, each beat's duration in the rhythm row, and a time signature above
+ *  the start of its bar (the image keeps the one it was drawn with). */
 function ParsedNotes({ bar, system: s }: { bar: ScoreBar; system: SystemRef }) {
   const sp = s.spacing;
   const durY = s.lines[5] + sp * 1.1;
   return (
     <g className="parsed" fontSize={sp * 0.72}>
+      {bar.bar!.timeSignature && (
+        <text className="time" x={bar.x0 + sp * 1.3} y={s.lines[0] - sp * 0.3} fontSize={sp * 0.95}>
+          {bar.bar!.timeSignature.join('/')}
+        </text>
+      )}
       {bar.bar!.beats.map((beat, i) => {
         const x = bar.x0 + beat.x * (bar.x1 - bar.x0);
         const dur =
