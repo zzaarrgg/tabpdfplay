@@ -334,8 +334,11 @@ The pipeline for an image (or a PDF without readable text) is:
   - BPM and sound.
 
   Versions 1 and 2 still open; their edits (whole lines) become bar edits once the lines
-  are loaded. Layout detection is deterministic, so saved results line up
-  with the lines when a project is reopened.
+  are loaded. Layout detection is deterministic, so saved results of images and PDFs line up
+  with the lines when a project is reopened. Recordings and score files are drawn afresh with
+  their notes, on perhaps more or fewer lines than when saved by an older version of the app
+  (e.g. before unlikely notes were left out), so their saved results aren't used and are left
+  out when matching the others (`matchResults`). Edits are restored by bar ID either way.
 
 ### Guitar Pro / MusicXML sources
 - **Deleting bars, section titles, page breaks (`ingest/barChanges.ts`).** Kept per

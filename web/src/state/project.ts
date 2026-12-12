@@ -148,6 +148,25 @@ export function decodeProject(json: string): ProjectState {
   };
 }
 
+/** What made the saved results of lines drawn from what's known (recordings, score files). */
+const DRAWN = new Set(['transcribed', 'score file']);
+
+/**
+ * Which saved result belongs to each line of a reopened project: its index in `results`, or
+ * null. Layout detection is deterministic, so lines found in images and PDFs are in the same
+ * order as when saved. Lines drawn from a recording or score file (`drawn`) may not be: a
+ * newer version of the app can draw them differently. They are drawn with their notes, so
+ * they don't need their saved results, only to be left out when matching the others.
+ * Returns undefined if the other lines can't be matched either.
+ */
+export function matchResults(drawn: boolean[], results: (ParseResponse | null)[]): (number | null)[] | undefined {
+  if (results.length === drawn.length) return results.map((_, i) => i);
+  const read = results.flatMap((r, i) => (r && DRAWN.has(r.backend) ? [] : [i]));
+  if (read.length !== drawn.filter((d) => !d).length) return undefined;
+  let k = 0;
+  return drawn.map((d) => (d ? null : read[k++]));
+}
+
 function isSavedTranscription(x: unknown): x is SavedTranscription {
   const t = x as SavedTranscription | undefined;
   const ts = t?.timeSignature;

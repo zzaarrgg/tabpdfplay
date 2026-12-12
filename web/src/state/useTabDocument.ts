@@ -18,7 +18,7 @@ import { parseSystems, readLine as requestLine, type ParseState } from '../parse
 import { assembleScore } from '../model/score';
 import { STANDARD_TUNING, type Tuning } from '../model/tuning';
 import { emptySystem } from '../editor/edits';
-import { decodeProject, encodeProject, isProjectFileName, type ProjectState, type Reviewed } from './project';
+import { decodeProject, encodeProject, isProjectFileName, matchResults, type ProjectState, type Reviewed } from './project';
 import { isScoreFile, listTracks, readScoreFile, renderScoreFile, type TrackInfo } from '../ingest/scoreFile';
 import { applyBarChanges, sectionText, type BarChanges } from '../ingest/barChanges';
 import {
@@ -420,18 +420,31 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
             next.systems.push(...loaded.systems);
             fresh.push(...initialStates(loaded));
           }
-          // Layout detection is deterministic, so saved results line up with the same lines.
-          if (project.results.length && project.results.length !== next.systems.length) {
-            setError(`The project has ${project.results.length} lines but ${next.systems.length} were found; notes were not restored.`);
-            next.parse = fresh;
-          } else {
-            next.parse = next.systems.map((_, i) => {
-              const r = project.results[i];
-              return r ? { status: 'done', result: r } : fresh[i];
+          const drawn = next.systems.map((s) => !!s.fromScore);
+          const from = project.results.length ? matchResults(drawn, project.results) : undefined;
+          if (project.results.length && !from) {
+            setError(`The project has ${project.results.length} lines but ${next.systems.length} were found; notes read from images were not restored.`);
+          }
+          const saved = (i: number) => project.results[from?.[i] ?? -1] ?? undefined;
+          // Recordings and score files are drawn with their notes: those match the drawing,
+          // where saved ones may be from an older version of the app.
+          next.parse = next.systems.map((_, i) => {
+            const r = drawn[i] ? undefined : saved(i);
+            return r ? { status: 'done', result: r } : fresh[i];
+          });
+          // Edits are kept by bar, so they don't depend on lines matching. Older projects kept
+          // whole edited lines, which are compared with what was read then.
+          next.edits = project.edits;
+          next.reviewed = project.reviewed;
+          if (project.lineEdits) {
+            const lines: Record<number, ParsedSystem> = {};
+            next.systems.forEach((_, i) => {
+              const line = project.lineEdits![project.results.length ? (from?.[i] ?? -1) : i];
+              if (line) lines[i] = line;
             });
-            // Older projects kept whole edited lines.
-            next.edits = project.lineEdits ? editsFromLines(next.systems, (k) => readLine(next, k), project.lineEdits) : project.edits;
-            next.reviewed = project.reviewed;
+            next.edits = editsFromLines(next.systems, (k) => saved(k)?.system ?? readLine(next, k), lines);
+            const lost = Object.keys(project.lineEdits).length - Object.keys(lines).length;
+            if (lost) setNotice(`Edits to ${lost} line${lost === 1 ? '' : 's'} could not be restored, as the lines changed.`);
           }
           update(() => next);
           return { bpm: project.bpm, program: project.program };
