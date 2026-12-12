@@ -1,0 +1,856 @@
+/**
+ * The open document: the source files added so far (images, PDFs, Guitar Pro / MusicXML,
+ * recordings), their pages and detected lines, what Claude read for each line, the user's
+ * edits on top, and the tuning. Everything else (score, playback, exports) is derived
+ * from this.
+ *
+ * Files are appended: each new file's pages, lines and bars are numbered on from the
+ * ones already loaded. Edits are kept per bar under a lasting ID (barEdits.ts), so they
+ * stay with their bar when recordings and score files are redrawn (bars deleted, section
+ * titles, page breaks).
+ */
+import { useCallback, useMemo, useRef, useState } from 'react';
+import type { ParseResponse, ParsedSystem } from '@tabpdfplay/shared';
+import { isPdfFile, loadFile, type Page } from '../ingest/loadFile';
+import { pdfTrackList, pdfTrackSystems, readPdfTracks, trackPages } from '../ingest/pdfText';
+import { analysePages, type SystemRef } from '../ingest/analyse';
+import { parseSystems, type ParseState } from '../parse/parseClient';
+import { assembleScore } from '../model/score';
+import { STANDARD_TUNING, type Tuning } from '../model/tuning';
+import { emptySystem } from '../editor/edits';
+import { decodeProject, encodeProject, isProjectFileName, type ProjectState } from './project';
+import { isScoreFile, listTracks, readScoreFile, renderScoreFile, type TrackInfo } from '../ingest/scoreFile';
+import { applyBarChanges, sectionText, type BarChanges } from '../ingest/barChanges';
+import {
+  addCut,
+  barAnchor,
+  barAtTime,
+  isMediaFile,
+  transcribeFile,
+  transcriptionToScore,
+  type BarMark,
+  type RecordingTiming,
+  type SavedTranscription,
+} from '../ingest/mediaFile';
+import { musicFont } from '../playback/usePlayer';
+import { describeTuning } from '../model/tuning';
+import { applyEdits, barId, barIdAt, barsById, carryEdits, editsFromLines, parseBarId, recordEdits, type BarEdits } from './barEdits';
+
+export interface Source {
+  file: File;
+  /** Index of this file's first page, and how many pages it has. */
+  firstPage: number;
+  pageCount: number;
+  /** For Guitar Pro / MusicXML files: the track drawn and played. */
+  track?: number;
+  /** For PDFs read from their text layer: the track used (a PDF can print several). */
+  pdfTrack?: number;
+  /** For Guitar Pro / MusicXML files: bars deleted, section titles and page breaks. */
+  barChanges?: BarChanges;
+  /** For audio/video: what was heard. `file` is then a mono AAC copy of the recording. */
+  transcription?: SavedTranscription;
+  /** For audio/video: the time signature written (asked for, or chosen from the notes). */
+  timeSignature?: [number, number];
+  /** For audio/video: where its bars' beats fall in the recording. */
+  timing?: RecordingTiming;
+  /** For recordings and score files: section title and page break of each bar drawn. */
+  marks?: BarMark[];
+}
+
+/** Asks the user which track of a score file to use; null cancels adding the file. */
+export type ChooseTrack = (fileName: string, tracks: TrackInfo[]) => Promise<number | null>;
+
+interface Loaded {
+  pages: Page[];
+  systems: SystemRef[];
+  /** Notes for each line, when known from the file (score files). */
+  parsed?: ParsedSystem[];
+  tuning?: Tuning;
+  track?: number;
+  pdfTrack?: number;
+  /** Problems found reading each line from a PDF's text layer. */
+  problems?: string[][];
+  /** Audio/video: what was heard, and the file to keep (a mono AAC copy). */
+  transcription?: SavedTranscription;
+  timeSignature?: [number, number];
+  timing?: RecordingTiming;
+  marks?: BarMark[];
+  file?: File;
+  warnings: string[];
+}
+
+interface DocData {
+  sources: Source[];
+  pages: Page[];
+  systems: SystemRef[];
+  parse: ParseState[];
+  edits: BarEdits;
+  tuning: Tuning;
+  /** Bumped when the document is replaced, so late parse results for the old one are dropped. */
+  generation: number;
+}
+
+const EMPTY: DocData = { sources: [], pages: [], systems: [], parse: [], edits: {}, tuning: STANDARD_TUNING, generation: 0 };
+
+type PlayerSettings = Pick<ProjectState, 'bpm' | 'program'>;
+
+/** Where a file's pages, lines and bars start: numbering carries on from these. */
+interface Start {
+  /** The file's position among the document's sources (for bar IDs). */
+  source: number;
+  page: number;
+  system: number;
+  bar: number;
+}
+
+/**
+ * Load one file as pages numbered on from `start`. Images/PDFs are scanned for lines of
+ * tab; Guitar Pro / MusicXML files and recordings are drawn as tab with their notes
+ * already known, with their bar changes applied. Returns null if the user cancels
+ * choosing a track.
+ */
+async function loadSource(
+  file: File,
+  start: Start,
+  chooseTrack: ChooseTrack | undefined,
+  saved: {
+    track?: number;
+    pdfTrack?: number;
+    /** Opening a saved project: a PDF saved with no pdfTrack was read as images then. */
+    fromProject?: boolean;
+    transcription?: SavedTranscription;
+    barChanges?: BarChanges;
+    tuning: Tuning;
+    onProgress?: (msg: string) => void;
+  },
+): Promise<Loaded | null> {
+  if (isMediaFile(file) && !isScoreFile(file.name)) {
+    // A saved project already has what was heard; otherwise ask the server.
+    let transcription = saved.transcription;
+    let keep = file;
+    if (!transcription) {
+      saved.onProgress?.(`Transcribing ${file.name}… (this can take a minute or two)`);
+      const heard = await transcribeFile(file);
+      transcription = { detection: heard.detection, tuning: saved.tuning };
+      keep = heard.audio;
+    }
+    const title = file.name.replace(/\.[^.]+$/, '');
+    const { score, warnings, timeSignature, timing, marks } = transcriptionToScore(transcription, title);
+    const pageBreaks = new Set(marks.flatMap((m, i) => (m.pageBreak ? [i] : [])));
+    // A recording's bars are known by when they start, as re-counting renumbers them.
+    const id = (k: number) => barId(start.source, `t${timing.bars[k][0].toFixed(3)}`);
+    const r = await renderScoreFile(score, 0, start, musicFont.family, pageBreaks, id);
+    return {
+      pages: r.pages,
+      systems: r.systems,
+      parsed: r.parsed,
+      transcription,
+      timeSignature,
+      timing,
+      marks,
+      file: keep,
+      warnings: [...warnings, ...r.warnings].map((w) => `${file.name}: ${w}`),
+    };
+  }
+
+  if (!isScoreFile(file.name)) {
+    if (isPdfFile(file) && !(saved.fromProject && saved.pdfTrack === undefined)) {
+      const fromText = await loadPdfText(file, start, chooseTrack, saved.pdfTrack);
+      if (fromText !== undefined) return fromText;
+    }
+    const pages = (await loadFile(file)).map((p, i) => ({ ...p, index: start.page + i }));
+    const systems = analysePages(pages, { system: start.system, bar: start.bar, source: start.source });
+    return { pages, systems, warnings: systems.length ? [] : [`No tab staves found in ${file.name}.`] };
+  }
+
+  const original = readScoreFile(new Uint8Array(await file.arrayBuffer()));
+  const tracks = listTracks(original);
+  const playable = tracks.filter((t) => t.playable);
+  if (!playable.length) throw new Error(`${file.name} has no 6-string guitar track.`);
+  const savedTrack = saved.track;
+  let track = savedTrack !== undefined && tracks[savedTrack]?.playable ? savedTrack : undefined;
+  if (track === undefined) {
+    if (playable.length === 1 || !chooseTrack) track = playable[0].index;
+    else {
+      const picked = await chooseTrack(file.name, tracks);
+      if (picked === null) return null;
+      track = picked;
+    }
+  }
+  const { score, kept, pageBreaks } = applyBarChanges(original, saved.barChanges);
+  const r = await renderScoreFile(score, track, start, musicFont.family, pageBreaks, (k) => barId(start.source, kept[k]));
+  const marks = score.masterBars.map((mb, k): BarMark => {
+    const section = sectionText(mb);
+    return { ...(section && { section }), ...(pageBreaks.has(k) && { pageBreak: true }) };
+  });
+  return {
+    pages: r.pages,
+    systems: r.systems,
+    parsed: r.parsed,
+    tuning: r.tuning,
+    track,
+    marks,
+    warnings: r.warnings.map((w) => `${file.name}: ${w}`),
+  };
+}
+
+/**
+ * A PDF whose fret numbers are text: read its notes from the drawing, for one track.
+ * Returns undefined when the PDF has no readable tab (then it is read as images), or null
+ * if the user cancels choosing a track.
+ */
+async function loadPdfText(file: File, start: Start, chooseTrack: ChooseTrack | undefined, savedTrack?: number): Promise<Loaded | null | undefined> {
+  const tracks = await readPdfTracks(file).catch(() => []);
+  const list = pdfTrackList(tracks);
+  const playable = list.filter((t) => t.playable);
+  if (!playable.length) return undefined;
+  let track = savedTrack !== undefined && list[savedTrack]?.playable ? savedTrack : undefined;
+  if (track === undefined) {
+    if (playable.length === 1 || !chooseTrack) track = playable[0].index;
+    else {
+      const picked = await chooseTrack(file.name, list);
+      if (picked === null) return null;
+      track = picked;
+    }
+  }
+  const pdfPages = trackPages(tracks[track]);
+  const pages = (await loadFile(file, pdfPages)).map((p, i) => ({ ...p, index: start.page + i }));
+  const { systems, parsed, problems } = pdfTrackSystems(tracks[track], (p) => start.page + pdfPages.indexOf(p), start);
+  const skipped = list.filter((t) => !t.playable).map((t) => t.name);
+  return {
+    pages,
+    systems,
+    parsed,
+    problems,
+    pdfTrack: track,
+    warnings: [
+      `${file.name}: notes read from the PDF's text, not by Claude.`,
+      ...(skipped.length ? [`${file.name}: skipped ${skipped.join(', ')} (not 6-string tab).`] : []),
+    ],
+  };
+}
+
+/** Parse states for newly loaded lines: known notes count as already read. */
+function initialStates(loaded: Loaded): ParseState[] {
+  const backend = loaded.transcription ? 'transcribed' : loaded.pdfTrack !== undefined ? 'PDF text' : 'score file';
+  return loaded.systems.map((_, i): ParseState => {
+    const system = loaded.parsed?.[i];
+    return system
+      ? {
+          status: 'done',
+          result: { system, problems: loaded.problems?.[i] ?? [], fixes: [], cached: false, backend, elapsedMs: 0 },
+        }
+      : { status: 'pending' };
+  });
+}
+
+const sameTuning = (a: Tuning, b: Tuning) => a.every((n, i) => n === b[i]);
+
+const barTotal = (systems: SystemRef[]) => systems.reduce((n, s) => n + s.bars.length, 0);
+
+const linesOf = (d: Pick<DocData, 'systems'>, src: Source) =>
+  d.systems.filter((sys) => sys.page >= src.firstPage && sys.page < src.firstPage + src.pageCount);
+
+/** What was read for a line (before edits), or an empty line. */
+function readLine(d: Pick<DocData, 'parse' | 'systems'>, index: number): ParsedSystem {
+  const p = d.parse[index];
+  return p?.status === 'done' ? p.result.system : emptySystem(d.systems[index]?.bars.length ?? 0);
+}
+
+/** A source drawn from what's known (recording or score file) can have bars changed. */
+const isDrawn = (src: Source) => !!src.transcription || src.track !== undefined;
+
+export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
+  const [data, setData] = useState<DocData>(EMPTY);
+  const [error, setError] = useState<string>();
+  /** Information about the last files added that isn't an error (e.g. repeats not played). */
+  const [notice, setNotice] = useState<string>();
+  /** What a long-running load is doing, e.g. transcribing a recording. */
+  const [progress, setProgress] = useState<string>();
+  const chooseRef = useRef(opts.chooseTrack);
+  chooseRef.current = opts.chooseTrack;
+  const [loading, setLoading] = useState(0);
+  const ref = useRef(data);
+  const abortRef = useRef<AbortController | null>(null);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+
+  /** Apply a change to the latest document state (also outside React's render cycle). */
+  const update = useCallback((fn: (d: DocData) => DocData) => {
+    ref.current = fn(ref.current);
+    setData(ref.current);
+  }, []);
+
+  /** Run document-changing operations one at a time, so appended indices stay consistent. */
+  const enqueue = useCallback(<T,>(op: () => Promise<T>): Promise<T> => {
+    const run = queue.current.then(async () => {
+      setLoading((n) => n + 1);
+      try {
+        return await op();
+      } finally {
+        setLoading((n) => n - 1);
+      }
+    });
+    queue.current = run.catch(() => undefined);
+    return run;
+  }, []);
+
+  /** Append files to the document. */
+  const addFiles = useCallback(
+    (files: File[]) =>
+      enqueue(async () => {
+        setError(undefined);
+        setNotice(undefined);
+        const problems: string[] = [];
+        const notes: string[] = [];
+        for (const file of files) {
+          try {
+            const d = ref.current;
+            const start = { source: d.sources.length, page: d.pages.length, system: d.systems.length, bar: barTotal(d.systems) };
+            const loaded = await loadSource(file, start, chooseRef.current, { tuning: d.tuning, onProgress: setProgress }).finally(() =>
+              setProgress(undefined),
+            );
+            if (!loaded) continue;
+            notes.push(...loaded.warnings.filter((w) => !w.startsWith('No tab staves')));
+            problems.push(...loaded.warnings.filter((w) => w.startsWith('No tab staves')));
+            // The first file sets the tuning; later ones keep the project's and say so.
+            let tuning = d.tuning;
+            if (loaded.tuning && !sameTuning(loaded.tuning, d.tuning)) {
+              if (d.sources.length === 0) tuning = loaded.tuning;
+              else notes.push(`${file.name} is in ${describeTuning(loaded.tuning)}; the project stays in ${describeTuning(d.tuning)} (change it under Tuning).`);
+            }
+            update((cur) => ({
+              ...cur,
+              tuning,
+              sources: [
+                ...cur.sources,
+                {
+                  file: loaded.file ?? file,
+                  firstPage: cur.pages.length,
+                  pageCount: loaded.pages.length,
+                  track: loaded.track,
+                  pdfTrack: loaded.pdfTrack,
+                  transcription: loaded.transcription,
+                  timeSignature: loaded.timeSignature,
+                  timing: loaded.timing,
+                  marks: loaded.marks,
+                },
+              ],
+              pages: [...cur.pages, ...loaded.pages],
+              systems: [...cur.systems, ...loaded.systems],
+              parse: [...cur.parse, ...initialStates(loaded)],
+            }));
+          } catch (e) {
+            problems.push(`${file.name}: ${e instanceof Error ? e.message : String(e)}`);
+          }
+        }
+        if (problems.length) setError(problems.join(' '));
+        if (notes.length) setNotice(notes.join(' '));
+      }),
+    [enqueue, update],
+  );
+
+  /** Replace the document with a saved project. Returns its saved player settings. */
+  const openProject = useCallback(
+    (file: File) =>
+      enqueue(async (): Promise<PlayerSettings | undefined> => {
+        setError(undefined);
+        setNotice(undefined);
+        try {
+          const project = decodeProject(await file.text());
+          abortRef.current?.abort();
+          // Fresh arrays: they are filled in below (spreading EMPTY would share its arrays).
+          const next: DocData = {
+            sources: [],
+            pages: [],
+            systems: [],
+            parse: [],
+            edits: {},
+            tuning: project.tuning ?? STANDARD_TUNING,
+            generation: ref.current.generation + 1,
+          };
+          const fresh: ParseState[] = [];
+          for (const [i, f] of project.files.entries()) {
+            const start = { source: i, page: next.pages.length, system: next.systems.length, bar: barTotal(next.systems) };
+            const barChanges = project.barChanges?.[i];
+            const loaded = await loadSource(f, start, chooseRef.current, {
+              track: project.tracks?.[i],
+              pdfTrack: project.pdfTracks?.[i],
+              fromProject: true,
+              transcription: project.transcriptions?.[i],
+              barChanges,
+              tuning: next.tuning,
+              onProgress: setProgress,
+            }).finally(() => setProgress(undefined));
+            if (!loaded) throw new Error('Opening the project was cancelled.');
+            next.sources.push({
+              file: loaded.file ?? f,
+              firstPage: next.pages.length,
+              pageCount: loaded.pages.length,
+              track: loaded.track,
+              pdfTrack: loaded.pdfTrack,
+              barChanges,
+              transcription: loaded.transcription,
+              timeSignature: loaded.timeSignature,
+              timing: loaded.timing,
+              marks: loaded.marks,
+            });
+            next.pages.push(...loaded.pages);
+            next.systems.push(...loaded.systems);
+            fresh.push(...initialStates(loaded));
+          }
+          // Layout detection is deterministic, so saved results line up with the same lines.
+          if (project.results.length && project.results.length !== next.systems.length) {
+            setError(`The project has ${project.results.length} lines but ${next.systems.length} were found; notes were not restored.`);
+            next.parse = fresh;
+          } else {
+            next.parse = next.systems.map((_, i) => {
+              const r = project.results[i];
+              return r ? { status: 'done', result: r } : fresh[i];
+            });
+            // Older projects kept whole edited lines.
+            next.edits = project.lineEdits ? editsFromLines(next.systems, (k) => readLine(next, k), project.lineEdits) : project.edits;
+          }
+          update(() => next);
+          return { bpm: project.bpm, program: project.program };
+        } catch (e) {
+          setError(e instanceof Error ? e.message : String(e));
+          return undefined;
+        }
+      }),
+    [enqueue, update],
+  );
+
+  /** Add files, or open a project if the file is one. */
+  const open = useCallback(
+    async (files: File[]): Promise<PlayerSettings | undefined> => {
+      const projects = files.filter((f) => isProjectFileName(f.name));
+      if (projects.length) {
+        if (files.length > 1) setError('Open a project on its own, not together with images.');
+        else return openProject(projects[0]);
+        return undefined;
+      }
+      await addFiles(files);
+      return undefined;
+    },
+    [addFiles, openProject],
+  );
+
+  /** Start a new, empty project, keeping the tuning (so it can be set before adding
+   *  a recording, whose frets are chosen for it). */
+  const clear = useCallback(
+    () =>
+      enqueue(async () => {
+        abortRef.current?.abort();
+        setError(undefined);
+        setNotice(undefined);
+        update((d) => ({ ...EMPTY, tuning: d.tuning, generation: d.generation + 1 }));
+      }),
+    [enqueue, update],
+  );
+
+  /** Read notes for lines not read yet (or every line, if `all`). */
+  const readNotes = useCallback(
+    async (all = false) => {
+      const d = ref.current;
+      // Lines drawn from score files already have their notes; never send them to Claude.
+      const todo = d.systems.filter((s) => !s.fromScore && (all || d.parse[s.index]?.status !== 'done'));
+      if (!todo.length) return;
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      const gen = d.generation;
+      await parseSystems(
+        d.pages,
+        todo,
+        (i, state) =>
+          update((cur) => (cur.generation !== gen ? cur : { ...cur, parse: cur.parse.map((p, j) => (j === i ? state : p)) })),
+        ctrl.signal,
+      );
+    },
+    [update],
+  );
+
+  /** What Claude read for a line (before edits), or an empty line. */
+  const parsedSystem = useCallback((index: number): ParsedSystem => readLine(data, index), [data]);
+
+  /** A line as read with the user's edits on top. */
+  const editedSystem = useCallback(
+    (index: number): ParsedSystem => {
+      const sys = data.systems[index];
+      const read = readLine(data, index);
+      return (sys && applyEdits(sys, read, data.edits)) ?? read;
+    },
+    [data],
+  );
+
+  /** Change a line; bars that then differ from how they were read are kept as edits. */
+  const edit = useCallback(
+    (index: number, fn: (sys: ParsedSystem) => ParsedSystem) =>
+      update((d) => {
+        const sys = d.systems[index];
+        if (!sys) return d;
+        const read = readLine(d, index);
+        const current = applyEdits(sys, read, d.edits) ?? read;
+        return { ...d, edits: recordEdits(sys, read, fn(current), d.edits) };
+      }),
+    [update],
+  );
+
+  /** Undo edits to one bar of a line. */
+  const revertBar = useCallback(
+    (index: number, localBar: number) =>
+      update((d) => {
+        const sys = d.systems[index];
+        const id = sys && barIdAt(sys, localBar);
+        if (!id || !d.edits[id]) return d;
+        const { [id]: _, ...edits } = d.edits;
+        return { ...d, edits };
+      }),
+    [update],
+  );
+
+  /**
+   * Redraw recordings and score files after a change to how they're written: the tuning
+   * recordings are fretted for, their counting, deleted bars, section titles or page
+   * breaks. Other sources keep their pages and notes, renumbered after any source whose
+   * line count changed. Edits stay with their bars (moved to match the new drawing),
+   * except for sources in `dropEdits`, whose bars were re-counted or re-fretted. Several
+   * quick changes redraw once, with the latest settings.
+   */
+  const pending = useRef({ files: new Set<File>(), drop: new Set<File>(), queued: false });
+  const rebuild = useCallback(
+    (files: File[], dropEdits = false) => {
+      const p = pending.current;
+      for (const f of files) {
+        p.files.add(f);
+        if (dropEdits) p.drop.add(f);
+      }
+      if (p.queued) return;
+      p.queued = true;
+      void enqueue(async () => {
+        const { files: which, drop } = pending.current;
+        pending.current = { files: new Set(), drop: new Set(), queued: false };
+        const d = ref.current;
+        if (!d.sources.some((src) => which.has(src.file))) return;
+        setError(undefined);
+        // Reading in progress would land on renumbered lines: stop it.
+        const wasReading = d.parse.some((ps) => ps.status === 'parsing');
+        abortRef.current?.abort();
+
+        const next: DocData = { sources: [], pages: [], systems: [], parse: [], edits: d.edits, tuning: d.tuning, generation: d.generation + 1 };
+        const notes: string[] = [];
+        let droppedEdits = 0;
+        try {
+          for (const [si, src] of d.sources.entries()) {
+            const start = { source: si, page: next.pages.length, system: next.systems.length, bar: barTotal(next.systems) };
+            const old = linesOf(d, src);
+            if (which.has(src.file) && isDrawn(src)) {
+              setProgress(`Redrawing ${src.file.name}…`);
+              const transcription = src.transcription && { ...src.transcription, tuning: d.tuning };
+              const loaded = await loadSource(src.file, start, undefined, { track: src.track, transcription, barChanges: src.barChanges, tuning: d.tuning });
+              if (!loaded) continue;
+              const parse = initialStates(loaded);
+              const before = barsById(old, (sys) => readLine(d, sys.index));
+              const after = barsById(loaded.systems, (_, k) => loaded.parsed?.[k]);
+              const carried = carryEdits(next.edits, si, before, after, drop.has(src.file));
+              next.edits = carried.edits;
+              droppedEdits += carried.dropped;
+              notes.push(...loaded.warnings);
+              next.sources.push({
+                ...src,
+                transcription,
+                timeSignature: loaded.timeSignature,
+                timing: loaded.timing,
+                marks: loaded.marks,
+                firstPage: start.page,
+                pageCount: loaded.pages.length,
+              });
+              next.pages.push(...loaded.pages);
+              next.systems.push(...loaded.systems);
+              next.parse.push(...parse);
+            } else {
+              const pageShift = start.page - src.firstPage;
+              const pages = d.pages.slice(src.firstPage, src.firstPage + src.pageCount).map((pg) => ({ ...pg, index: pg.index + pageShift }));
+              const sysShift = start.system - (old[0]?.index ?? start.system);
+              const barShift = start.bar - (old[0]?.firstBar ?? start.bar);
+              next.sources.push({ ...src, firstPage: start.page });
+              next.pages.push(...pages);
+              for (const sys of old) {
+                next.systems.push({ ...sys, page: sys.page + pageShift, index: sys.index + sysShift, firstBar: sys.firstBar + barShift });
+                const ps = d.parse[sys.index] ?? { status: 'pending' };
+                next.parse.push(ps.status === 'parsing' ? { status: 'pending' } : ps);
+              }
+            }
+          }
+        } catch (e) {
+          setError(`Redrawing failed: ${e instanceof Error ? e.message : String(e)}`);
+          return;
+        } finally {
+          setProgress(undefined);
+        }
+        if (droppedEdits) notes.push(`Edits to ${droppedEdits} bar${droppedEdits === 1 ? '' : 's'} of re-counted recordings were dropped.`);
+        if (wasReading) notes.push('Reading notes was stopped; click Read notes to carry on.');
+        setNotice(notes.length ? notes.join(' ') : undefined);
+        update((cur) => {
+          // Keep edits made while this ran.
+          const edits = { ...next.edits };
+          for (const id of new Set([...Object.keys(cur.edits), ...Object.keys(d.edits)])) {
+            if (cur.edits[id] === d.edits[id]) continue;
+            if (cur.edits[id]) edits[id] = cur.edits[id];
+            else delete edits[id];
+          }
+          return {
+            ...next,
+            edits,
+            tuning: cur.tuning,
+            // Keep anything about a source changed while this ran (that queued another redraw).
+            sources: next.sources.map((src) => {
+              const asked = cur.sources.find((c) => c.file === src.file);
+              if (!asked) return src;
+              const transcription = src.transcription && asked.transcription && { ...asked.transcription, tuning: src.transcription.tuning };
+              return { ...src, transcription, barChanges: asked.barChanges };
+            }),
+          };
+        });
+      });
+    },
+    [enqueue, update],
+  );
+
+  const recordingFiles = () => ref.current.sources.filter((src) => src.transcription).map((src) => src.file);
+
+  const setTuning = useCallback(
+    (tuning: Tuning) => {
+      update((d) => ({ ...d, tuning }));
+      const files = recordingFiles();
+      if (files.length) rebuild(files, true);
+    },
+    [update, rebuild],
+  );
+
+  /** How recordings are written: the time signature (undefined: chosen from the notes),
+   *  and whether notes that were probably not played are kept. */
+  const setRecordingCounting = useCallback(
+    (counting: Partial<Pick<SavedTranscription, 'timeSignature' | 'keepAllNotes'>>) => {
+      update((d) => ({
+        ...d,
+        sources: d.sources.map((src) => (src.transcription ? { ...src, transcription: { ...src.transcription, ...counting } } : src)),
+      }));
+      rebuild(recordingFiles(), true);
+    },
+    [update, rebuild],
+  );
+
+  /** Change one source (its transcription or bar changes) and redraw it. */
+  const changeSource = useCallback(
+    (file: File, fn: (src: Source) => Source) => {
+      update((d) => ({ ...d, sources: d.sources.map((src) => (src.file === file ? fn(src) : src)) }));
+      rebuild([file]);
+    },
+    [update, rebuild],
+  );
+
+  /**
+   * The source a document bar belongs to: its position among the sources, the bar's
+   * index among the source's bars as drawn, how many there are, and (score files and
+   * images) its index in the file.
+   */
+  const barSource = useCallback((bar: number): { source: Source; position: number; index: number; count: number; inFile?: number } | null => {
+    const d = ref.current;
+    for (const [position, source] of d.sources.entries()) {
+      const own = linesOf(d, source);
+      if (!own.length) continue;
+      const index = bar - own[0].firstBar;
+      const count = barTotal(own);
+      if (index < 0 || index >= count) continue;
+      const sys = own.find((s) => bar >= s.firstBar && bar < s.firstBar + s.bars.length)!;
+      const inFile = parseBarId(barIdAt(sys, bar - sys.firstBar))?.bar;
+      return { source, position, index, count, inFile };
+    }
+    return null;
+  }, []);
+
+  /** In-file indices of document bars `from`..`to` of a score file. */
+  const inFileBars = (from: number, to: number) => {
+    const out: number[] = [];
+    for (let b = from; b <= to; b++) {
+      const at = barSource(b);
+      if (at?.inFile !== undefined) out.push(at.inFile);
+    }
+    return out;
+  };
+
+  /**
+   * Delete document bars `from`..`to`, all of one recording or score file. The bars after
+   * close up; for a recording, playing it skips the stretch they played. Returns why not,
+   * if they can't be deleted.
+   */
+  const deleteBars = useCallback(
+    (from: number, to: number): string | null => {
+      const lo = Math.min(from, to);
+      const hi = Math.max(from, to);
+      const a = barSource(lo);
+      const b = barSource(hi);
+      if (!a || !b || a.source !== b.source) return 'Only bars of one file can be deleted at a time.';
+      if (!isDrawn(a.source)) return "Bars of images and PDFs can't be deleted yet.";
+      if (a.index === 0 && b.index === a.count - 1) return "A file's last bars can't all be deleted.";
+      const src = a.source;
+      if (src.transcription) {
+        const bars = src.timing!.bars;
+        const cut: [number, number] = [bars[a.index][0], bars[b.index].at(-1)!];
+        changeSource(src.file, (s) => ({ ...s, transcription: { ...s.transcription!, cuts: addCut(s.transcription!.cuts, cut) } }));
+      } else {
+        const gone = inFileBars(lo, hi);
+        changeSource(src.file, (s) => ({
+          ...s,
+          barChanges: { ...s.barChanges, deleted: [...new Set([...(s.barChanges?.deleted ?? []), ...gone])].sort((x, y) => x - y) },
+        }));
+      }
+      return null;
+    },
+    [barSource, changeSource],
+  );
+
+  /** Bring back every deleted bar. */
+  const restoreBars = useCallback(() => {
+    for (const src of ref.current.sources) {
+      if (src.transcription?.cuts?.length) {
+        changeSource(src.file, (s) => {
+          const { cuts: _, ...t } = s.transcription!;
+          return { ...s, transcription: t };
+        });
+      }
+      if (src.barChanges?.deleted?.length) {
+        changeSource(src.file, (s) => {
+          const { deleted: _, ...c } = s.barChanges!;
+          return { ...s, barChanges: c };
+        });
+      }
+    }
+  }, [changeSource]);
+
+  /** Set (or with an empty title, remove) the section title starting at a bar. */
+  const setSection = useCallback(
+    (bar: number, title: string) => {
+      const at = barSource(bar);
+      if (!at || !isDrawn(at.source)) return;
+      const src = at.source;
+      if (src.transcription) {
+        const bars = src.timing!.bars;
+        changeSource(src.file, (s) => {
+          const t = s.transcription!;
+          const sections = (t.sections ?? []).filter((x) => barAtTime(bars, x.at) !== at.index);
+          if (title.trim()) sections.push({ at: barAnchor(bars[at.index]), title: title.trim() });
+          return { ...s, transcription: { ...t, sections: sections.sort((x, y) => x.at - y.at) } };
+        });
+      } else if (at.inFile !== undefined) {
+        const i = at.inFile;
+        changeSource(src.file, (s) => ({ ...s, barChanges: { ...s.barChanges, sections: { ...s.barChanges?.sections, [i]: title.trim() } } }));
+      }
+    },
+    [barSource, changeSource],
+  );
+
+  /** Start (or stop starting) a new page at a bar. */
+  const setPageBreak = useCallback(
+    (bar: number, on: boolean) => {
+      const at = barSource(bar);
+      if (!at || at.index === 0 || !isDrawn(at.source)) return;
+      const src = at.source;
+      if (src.transcription) {
+        const bars = src.timing!.bars;
+        changeSource(src.file, (s) => {
+          const t = s.transcription!;
+          const breaks = (t.pageBreaks ?? []).filter((x) => barAtTime(bars, x) !== at.index);
+          if (on) breaks.push(barAnchor(bars[at.index]));
+          return { ...s, transcription: { ...t, pageBreaks: breaks.sort((x, y) => x - y) } };
+        });
+      } else if (at.inFile !== undefined) {
+        const i = at.inFile;
+        changeSource(src.file, (s) => {
+          const breaks = (s.barChanges?.pageBreaks ?? []).filter((x) => x !== i);
+          if (on) breaks.push(i);
+          return { ...s, barChanges: { ...s.barChanges, pageBreaks: breaks.sort((x, y) => x - y) } };
+        });
+      }
+    },
+    [barSource, changeSource],
+  );
+
+  /** Parse results with edits applied: what playback and export use. */
+  const results = useMemo(
+    () =>
+      data.systems.map((s, i): ParseResponse | undefined => {
+        const p = data.parse[i];
+        const base = p?.status === 'done' ? p.result : undefined;
+        const edited = applyEdits(s, readLine(data, i), data.edits);
+        if (!edited) return base;
+        const shell = base ?? { problems: [], fixes: [], cached: false, backend: 'edited', elapsedMs: 0 };
+        return { ...shell, system: edited };
+      }),
+    [data],
+  );
+
+  const score = useMemo(() => {
+    const assembled = assembleScore(data.systems, results);
+    // Section titles and page breaks of recordings and score files, for the panel and exports.
+    for (const src of data.sources) {
+      if (!src.marks) continue;
+      const first = linesOf(data, src)[0]?.firstBar;
+      if (first === undefined) continue;
+      src.marks.forEach((m, j) => {
+        const b = assembled.bars[first + j];
+        if (b && (m.section || m.pageBreak)) assembled.bars[first + j] = { ...b, ...m };
+      });
+    }
+    return { ...assembled, tuning: data.tuning };
+  }, [data, results]);
+
+  /** Bars with edits (that are in the document). */
+  const editedBars = useMemo(() => score.bars.filter((b) => b.id && data.edits[b.id]).length, [score, data.edits]);
+
+  const saveProject = useCallback(async (extra: PlayerSettings) => {
+    const d = ref.current;
+    if (!d.sources.length) throw new Error('Nothing to save');
+    return encodeProject({
+      files: d.sources.map((s) => s.file),
+      tracks: d.sources.map((s) => s.track),
+      pdfTracks: d.sources.map((s) => s.pdfTrack),
+      transcriptions: d.sources.map((s) => s.transcription),
+      barChanges: d.sources.map((s) => s.barChanges),
+      results: d.parse.map((p) => (p.status === 'done' ? p.result : null)),
+      edits: d.edits,
+      tuning: d.tuning,
+      ...extra,
+    });
+  }, []);
+
+  return {
+    sources: data.sources,
+    pages: data.pages,
+    systems: data.systems,
+    parse: data.parse,
+    edits: data.edits,
+    editedBars,
+    tuning: data.tuning,
+    error,
+    notice,
+    progress,
+    loading: loading > 0,
+    score,
+    open,
+    clear,
+    readNotes,
+    edit,
+    revertBar,
+    parsedSystem,
+    editedSystem,
+    setTuning,
+    setRecordingCounting,
+    barSource,
+    deleteBars,
+    restoreBars,
+    setSection,
+    setPageBreak,
+    saveProject,
+  };
+}

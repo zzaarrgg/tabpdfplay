@@ -1,0 +1,25 @@
+{
+  "name": "tabpdfplay",
+  "private": true,
+  "workspaces": [
+    "shared",
+    "web",
+    "server"
+  ],
+  "scripts": {
+    "notices": "node scripts/notices.mjs",
+    "predev": "node scripts/assets.mjs && node scripts/notices.mjs",
+    "prebuild": "node scripts/assets.mjs && node scripts/notices.mjs",
+    "dev": "concurrently -n server,web -c blue,green \"npm -w server run dev\" \"npm -w web run dev\"",
+    "build": "npm -w web run build",
+    "start": "concurrently -n server,web -c blue,green \"npm -w server run start\" \"npm -w web run preview\"",
+    "test": "npm -w shared run test && npm -w web run test && npm -w server run test",
+    "typecheck": "npm -w shared run typecheck && npm -w web run typecheck && npm -w server run typecheck",
+    "eval:parse": "npm -w server run eval:parse --",
+    "eval:pdf": "npm -w web run eval:pdf --"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.7",
+    "typescript": "^7.0.2"
+  }
+}

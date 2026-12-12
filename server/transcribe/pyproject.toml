@@ -1,0 +1,49 @@
+[project]
+name = "tabpdfplay-transcribe"
+version = "0.1.0"
+description = "Audio/video to guitar notes and beats, for TabPdfPlay"
+license = "MIT"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  "basic-pitch==0.4.0",
+  "onnxruntime>=1.20",
+  "beat-this==1.1.0",
+  "torch>=2.4",
+  "torchaudio>=2.4",
+  "soundfile>=0.12",
+  "numpy>=1.26",
+  # Measuring note attacks (librosa and scipy also come with basic-pitch).
+  "librosa>=0.10",
+  "scipy>=1.11",
+  # basic-pitch's resampy (<0.4.3) imports pkg_resources, which setuptools 81 removed.
+  "setuptools<81",
+]
+
+[project.scripts]
+tabpdfplay-transcribe = "tabpdfplay_transcribe.cli:main"
+
+[tool.uv]
+# basic-pitch pins an old TensorFlow (or tensorflow-macos / coremltools / tflite-runtime)
+# for its model backends. We run its bundled ONNX model with onnxruntime instead, so
+# those are never installed. The marker below is never true.
+override-dependencies = [
+  "tensorflow; sys_platform == 'never'",
+  "tensorflow-macos; sys_platform == 'never'",
+  "coremltools; sys_platform == 'never'",
+  "tflite-runtime; sys_platform == 'never'",
+]
+
+# Linux: CPU-only PyTorch (the default Linux wheels pull in gigabytes of CUDA).
+# macOS: the normal wheels, which include Apple GPU (MPS) support.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+torchaudio = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

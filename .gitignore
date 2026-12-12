@@ -1,0 +1,21 @@
+node_modules/
+dist/
+.env
+server/.cache/
+server/transcribe/.venv/
+__pycache__/
+*.log
+.DS_Store
+
+# Copied in by the alphaTab Vite plugin
+web/public/font/
+web/public/soundfont/
+
+# GuitarSet evaluation data (downloaded on demand)
+eval/guitarset/data/
+
+# Your own example tab and hand-checked lines (see the readme); usually copyrighted
+samples/
+
+# Saved projects hold the files added to them
+*.tabplay.json

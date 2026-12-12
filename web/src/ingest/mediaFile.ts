@@ -1,0 +1,174 @@
+/**
+ * Audio and video files as a source. The server's Python helper hears the notes and
+ * beats (POST /api/transcribe); here they become bars and frets (shared arrange()), then
+ * an alphaTab score. From there they are drawn and played exactly like a Guitar Pro file
+ * (scoreFile.ts), so the cursor, editor, tunings and exports all work unchanged.
+ *
+ * Projects keep the detection and the tuning it was fretted for, plus a small mono AAC
+ * copy of the audio in place of the original file (videos can be very large). Reopening
+ * a project rebuilds exactly the same bars without the server.
+ */
+import * as alphaTab from '@coderline/alphatab';
+import { arrange, type Bar, type Beat, type Detection, type TranscribeResponse } from '@tabpdfplay/shared';
+import type { Score, ScoreBar } from '../model/score';
+import { toAlphaTab } from '../playback/toAlphaTab';
+import type { Tuning } from '../model/tuning';
+import { base64ToBytes } from '../state/project';
+
+export const AUDIO_EXTENSIONS = ['.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg', '.oga', '.opus', '.aif', '.aiff', '.wma'];
+export const VIDEO_EXTENSIONS = ['.mp4', '.m4v', '.mov', '.mkv', '.webm', '.avi', '.wmv', '.mpg', '.mpeg', '.3gp'];
+export const MEDIA_EXTENSIONS = [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS];
+
+export function isMediaFile(file: { name: string; type?: string }): boolean {
+  const lower = file.name.toLowerCase();
+  return /^(audio|video)\//.test(file.type ?? '') || MEDIA_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
+/** What a project keeps to rebuild an audio source's bars exactly. */
+export interface SavedTranscription {
+  detection: Detection;
+  /** The tuning the notes were fretted for. */
+  tuning: Tuning;
+  /** The time signature asked for; absent: chosen from the notes. */
+  timeSignature?: [number, number];
+  /** Keep notes that were probably not played (shared likely.ts), instead of leaving them out. */
+  keepAllNotes?: boolean;
+  /** Stretches of the recording (seconds, [start, end]) whose bars were deleted. Times
+   *  rather than bar numbers, so they stay put when the bars are counted differently. */
+  cuts?: [number, number][];
+  /** Section titles, each on the bar playing at time `at`. */
+  sections?: { at: number; title: string }[];
+  /** A new page starts with the bar playing at each of these times. */
+  pageBreaks?: number[];
+}
+
+/** Where the beats of a recording's bars fall in it (from arrange()), for playing the
+ *  recording in step with the tab. `bars[j]` holds bar j's beat times plus the time it
+ *  ends; deleted bars leave gaps between one bar's end and the next one's start. */
+export interface RecordingTiming {
+  bars: number[][];
+}
+
+/** Section title and page break for each bar of a recording. */
+export interface BarMark {
+  section?: string;
+  pageBreak?: boolean;
+}
+
+/** The moment that stands for a bar: the middle of its first beat. */
+export function barAnchor(beats: number[]): number {
+  return (beats[0] + beats[1]) / 2;
+}
+
+/** The bar (index into `bars`) playing at time `t`; within a deleted stretch, the bar after
+ *  it; null after the last bar. */
+export function barAtTime(bars: number[][], t: number): number | null {
+  const i = bars.findIndex((b) => t < b[b.length - 1]);
+  return i < 0 ? null : i;
+}
+
+/** Add [start, end] to a list of cuts, merging any it overlaps or touches. */
+export function addCut(cuts: [number, number][] | undefined, cut: [number, number]): [number, number][] {
+  const all = [...(cuts ?? []), cut].sort((a, b) => a[0] - b[0]);
+  const out: [number, number][] = [];
+  for (const [a, b] of all) {
+    const last = out[out.length - 1];
+    if (last && a <= last[1] + 1e-3) last[1] = Math.max(last[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
+
+/** Send a file to the server to be transcribed. */
+export async function transcribeFile(file: File, signal?: AbortSignal): Promise<{ detection: Detection; audio: File }> {
+  let res: Response;
+  try {
+    res = await fetch('/api/transcribe', {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(file.name) },
+      body: file,
+      signal,
+    });
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    throw new Error('The server could not be reached. Is it running (npm run dev)?');
+  }
+  const body = (await res.json().catch(() => ({}))) as Partial<TranscribeResponse> & { error?: string };
+  if (!res.ok || !body.detection || !body.audio) throw new Error(body.error ?? `Transcribing failed (HTTP ${res.status}).`);
+  const name = `${file.name.replace(/\.[^.]+$/, '')}.m4a`;
+  const audio = new File([base64ToBytes(body.audio)], name, { type: 'audio/mp4' });
+  return { detection: body.detection, audio };
+}
+
+/** Bars, frets and an alphaTab score from what was heard, and the time signature written.
+ *  Bars in deleted stretches are left out (the rest are numbered on from 1), and section
+ *  titles and page breaks are put on the bars they belong to. */
+export function transcriptionToScore(
+  t: SavedTranscription,
+  title: string,
+): { score: alphaTab.model.Score; warnings: string[]; timeSignature: [number, number]; timing: RecordingTiming; marks: BarMark[] } {
+  const arranged = arrange(t.detection, { tuning: t.tuning, timeSignature: t.timeSignature, keepUnlikely: t.keepAllNotes });
+  const { warnings, timeSignature, beatTimes, beatsPerBar: n } = arranged;
+  if (!arranged.bars.length) throw new Error(warnings.join(' ') || 'No notes were heard in this recording.');
+
+  const cuts = t.cuts ?? [];
+  const inCut = (time: number) => cuts.some(([a, b]) => time >= a && time <= b);
+  let ts: [number, number] = timeSignature;
+  let afterCut = false;
+  const kept: { bar: Bar; times: number[]; timeSignature: [number, number] }[] = [];
+  arranged.bars.forEach((bar, j) => {
+    ts = bar.timeSignature ?? ts;
+    const times = beatTimes.slice(j * n, (j + 1) * n + 1);
+    const mid = (times[0] + times[times.length - 1]) / 2;
+    if (inCut(mid)) {
+      afterCut = true;
+      return;
+    }
+    let beats = bar.beats;
+    // Notes held over from a deleted bar start here instead.
+    if (afterCut && kept.length) beats = untieLeading(beats);
+    afterCut = false;
+    kept.push({ bar: { ...bar, beats, number: kept.length + 1 }, times, timeSignature: ts });
+  });
+  if (!kept.length) throw new Error('Every bar of this recording has been deleted.');
+  const first = kept[0].bar;
+  if (!first.timeSignature) first.timeSignature = kept[0].timeSignature;
+  first.tempo ??= arranged.bars.find((b) => b.tempo)?.tempo ?? null;
+
+  const timing: RecordingTiming = { bars: kept.map((k) => k.times) };
+  const marks: BarMark[] = kept.map(() => ({}));
+  for (const s of t.sections ?? []) {
+    const i = barAtTime(timing.bars, s.at);
+    if (i !== null && s.title.trim()) marks[i].section = s.title.trim();
+  }
+  for (const at of t.pageBreaks ?? []) {
+    const i = barAtTime(timing.bars, at);
+    if (i) marks[i].pageBreak = true; // never before the first bar
+  }
+
+  const scoreBars: ScoreBar[] = kept.map((k, index) => ({
+    index,
+    system: 0,
+    page: 0,
+    x0: 0,
+    x1: 0,
+    bar: k.bar,
+    timeSignature: k.timeSignature,
+    problem: null,
+    ...marks[index],
+  }));
+  const ours: Score = { tempo: first.tempo ?? 120, bars: scoreBars, tuning: t.tuning };
+  return { score: toAlphaTab(ours, { title }), warnings, timeSignature, timing, marks };
+}
+
+/** A bar's opening beats with ties into them removed (the notes they continued are gone). */
+function untieLeading(beats: Beat[]): Beat[] {
+  let tying = true;
+  return beats.map((b) => {
+    if (!tying || b.rest || !b.notes.some((nt) => nt.tie)) {
+      tying = false;
+      return b;
+    }
+    return { ...b, notes: b.notes.map((nt) => ({ ...nt, tie: false })) };
+  });
+}
