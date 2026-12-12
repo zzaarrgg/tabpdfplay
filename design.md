@@ -538,6 +538,9 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
     depend on bar lines, so edited bars are laid on the timeline and cut again at the new
     lines: notes held across are split and tied, tied ones joined. A bar that can't be cut (a
     line inside a tuplet the user wrote, or more beats than fit) loses its edit, with a notice.
+    Changed lengths move the notes after them on the page but not in the recording, so an
+    edited bar's notes are first matched to those transcribed (`anchors`). That gives both
+    the time of the note a bar is started on (`heardAt`) and where the edited bar is cut.
 - **Tempo marks:** the median tempo at bar 1; a new mark only where 4 bars agree within
   10% and differ from the current mark by 10% or more.
 - **Snapping (`arrange.ts`).** 24 ticks per quarter, so 32nds (3) and triplet eighths

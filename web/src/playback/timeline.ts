@@ -110,16 +110,17 @@ export function tickAtClick(t: Timeline, barIndex: number, x: number): number {
 const SIXTEENTH = TICKS_PER_WHOLE / 16;
 
 /**
- * The note (or rest) nearest `tick`, for starting a bar there: its tick, its bar, and
+ * The note (or rest) nearest `tick`, for starting a bar there: its tick, its bar and
+ * position in it, and
  * whether a bar can start on it, which it can't inside a triplet (no time signature fits).
  */
-export function barStartNear(t: Timeline, tick: number): { tick: number; bar: TimelineBar; allowed: boolean } | null {
+export function barStartNear(t: Timeline, tick: number): { tick: number; bar: TimelineBar; beat: number; allowed: boolean } | null {
   const here = barIndexAt(t, tick);
   const bars = t.bars.slice(here, here + 2); // the next bar's start may be nearest
-  let best: { tick: number; bar: TimelineBar } | null = null;
+  let best: { tick: number; bar: TimelineBar; beat: number } | null = null;
   for (const bar of bars) {
-    for (const b of bar.beats.length ? bar.beats : [{ tick: bar.start }]) {
-      if (!best || Math.abs(b.tick - tick) < Math.abs(best.tick - tick)) best = { tick: b.tick, bar };
+    for (const [beat, b] of (bar.beats.length ? bar.beats : [{ tick: bar.start }]).entries()) {
+      if (!best || Math.abs(b.tick - tick) < Math.abs(best.tick - tick)) best = { tick: b.tick, bar, beat };
     }
   }
   if (!best) return null;

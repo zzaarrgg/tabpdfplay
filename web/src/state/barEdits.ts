@@ -127,7 +127,7 @@ export function recutEdits(
     // Other sources' edits, and those of deleted bars (for if they are restored).
     if (sourceOfBarId(id) !== source || !known.has(id)) out[id] = bar;
   }
-  const edited = before.map((b) => ({ ...b, bar: edits[b.id] ?? b.bar }));
+  const edited = before.map((b) => (edits[b.id] ? { ...b, bar: edits[b.id], read: b.bar } : b));
   const lost = new Set<string>();
   for (const now of after) {
     const was = before.findIndex((b) => b.start === now.start && b.end === now.end);

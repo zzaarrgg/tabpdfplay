@@ -14,12 +14,13 @@
  */
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type * as alphaTab from '@coderline/alphatab';
-import { LOW_CONFIDENCE, type Bar, type ParseResponse, type ParsedSystem } from '@tabpdfplay/shared';
+import { heardAt, LOW_CONFIDENCE, type Bar, type ParseResponse, type ParsedSystem } from '@tabpdfplay/shared';
 import { isPdfFile, loadFile, type Page } from '../ingest/loadFile';
 import { pdfTrackList, pdfTrackSystems, readPdfTracks, trackPages } from '../ingest/pdfText';
 import { analysePages, type SystemRef } from '../ingest/analyse';
 import { parseSystems, readLine as requestLine, type ParseState } from '../parse/parseClient';
 import { assembleScore } from '../model/score';
+import { timeIn } from '../playback/recordingSync';
 import { STANDARD_TUNING, type Tuning } from '../model/tuning';
 import { emptySystem } from '../editor/edits';
 import { decodeProject, encodeProject, isProjectFileName, matchResults, type ProjectState, type Reviewed } from './project';
@@ -913,6 +914,24 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
   /** Start a bar exactly at `time`. */
   const startBar = useCallback((file: File, time: number) => changeHints(file, (hints, bars) => addBarStart(hints, time, bars)), [changeHints]);
 
+  /**
+   * When beat `beat` of a recording's bar was heard, in seconds, if the user has edited that
+   * bar (otherwise null: its notes are where they are written). Edited lengths move the notes
+   * after them on the page, but not in the recording.
+   */
+  const heardTime = useCallback((file: File, id: string | undefined, beat: number): number | null => {
+    const d = ref.current;
+    const src = d.sources.find((s) => s.file === file);
+    const edit = id === undefined ? undefined : d.edits[id];
+    if (!src?.timing || !edit) return null;
+    const bars = [...barsById(linesOf(d, src), (sys) => readLine(d, sys.index))];
+    const i = bars.findIndex(([x]) => x === id);
+    const ticks = src.timing.ticks[i];
+    const times = src.timing.bars[i];
+    if (!ticks || !times) return null;
+    return timeIn(times, heardAt(bars[i][1], edit, beat) / (ticks[1] - ticks[0]));
+  }, []);
+
   /** Take away the tap, or bar start set, that put a bar line at `time`. */
   const untapBar = useCallback((file: File, time: number) => changeHints(file, (hints, bars) => removeBarStart(hints, time, bars)), [changeHints]);
 
@@ -1139,6 +1158,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
     setPageBreak,
     tapBars,
     startBar,
+    heardTime,
     untapBar,
     clearTaps,
     undoTaps,

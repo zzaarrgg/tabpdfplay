@@ -25,7 +25,7 @@ function lastBar(m: SyncMap): number {
 }
 
 /** Time at fraction `frac` (0-1) through a bar's beats. */
-function timeIn(beats: number[], frac: number): number {
+export function timeIn(beats: number[], frac: number): number {
   const pos = Math.min(1, Math.max(0, frac)) * (beats.length - 1);
   const k = Math.min(beats.length - 2, Math.floor(pos));
   return beats[k] + (pos - k) * (beats[k + 1] - beats[k]);

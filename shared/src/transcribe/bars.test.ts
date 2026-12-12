@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { arrange, type Arrangement } from './arrange.ts';
-import { recutBar, type PlacedBar } from './recut.ts';
+import { heardAt, recutBar, type PlacedBar } from './recut.ts';
 import { beatLength, checkBarLengths } from '../rhythm.ts';
 import { formatBeat, parseBeat } from '../beat.ts';
 import type { Detection } from './detection.ts';
@@ -176,5 +176,22 @@ describe('recutBar', () => {
 
   it('fills a short bar with a rest', () => {
     expect(text(recutBar([bar(['2 1:1'], 0)], 0, 96, 24))).toEqual(want(['2 1:1', '2 R']));
+  });
+
+  it('cuts a corrected bar at the note heard at the new bar line, wherever it is now written', () => {
+    const read = bar(['4 1:1', '4 1:2', '4 1:3', '4 1:4'], 0);
+    const next = bar(['1 2:5'], 96);
+    const corrected = (beats: string[]): PlacedBar => ({ ...read, bar: bar(beats, 0).bar, read: read.bar });
+    // A note deleted: the last is written a beat early, but heard where it was.
+    const short = corrected(['4 1:1', '4 1:3', '4 1:4']);
+    expect(heardAt(read.bar, short.bar, 2)).toBe(72);
+    expect(text(recutBar([short, next], 0, 72, 24))).toEqual(want(['4 1:1', '4 1:3', '4 R']));
+    expect(text(recutBar([short, next], 72, 168, 24))).toEqual(want(['4 1:4', '2. 2:5']));
+    // One added: the last is past the end of the bar.
+    const long = corrected(['4 1:1', '4 R', '4 1:2', '4 1:3', '4 1:4']);
+    expect(heardAt(read.bar, long.bar, 4)).toBe(72);
+    expect(text(recutBar([long, next], 72, 168, 24))).toEqual(want(['4 1:4', '2. 2:5']));
+    // A fret corrected where it stands is the same beat.
+    expect(heardAt(read.bar, corrected(['4 1:1', '4 1:2', '4 1:3', '4 1:9']).bar, 3)).toBe(72);
   });
 });

@@ -119,19 +119,26 @@ export default function App() {
   const tapsRef = useRef(taps);
   tapsRef.current = taps;
   const { recordingTime } = player.controls;
-  const { tapBars, startBar, untapBar } = doc;
+  const { tapBars, startBar, heardTime, untapBar } = doc;
   /** Why B did nothing, if so. */
   const [tapProblem, setTapProblem] = useState<string | null>(null);
   useEffect(() => setTapProblem(null), [timeline, player.state.tick, player.state.playing]);
   const recordingFile = media?.file;
+  /** `player.live.seeks` when the cursor was put on the selected beat; null once played on. */
+  const cursorOnSelection = useRef<number | null>(null);
   const onTap = useCallback(() => {
     if (!recordingFile) return;
     const tick = liveTick(timeline, player.live.current);
     if (!player.live.current.playing) {
       // Paused: exactly on the note under the cursor, or if that bar start is the user's
       // already, take it away.
-      const at = barStartNear(timeline, tick);
-      const exact = at && recordingTime(at.tick);
+      // The beat selected in the editor, unless the cursor has been moved since. It can be
+      // past the end of an over-full bar, where the cursor can't go.
+      const beat = editMode && selection?.to === undefined && cursorOnSelection.current === player.live.current.seeks ? selection?.beat : null;
+      const bar = beat != null ? timeline.bars[selection!.bar] : undefined;
+      const beatTick = bar?.beats[beat!]?.tick;
+      const at = bar && beatTick === undefined ? { tick: bar.end, bar, beat: beat!, allowed: true } : barStartNear(timeline, beatTick ?? tick);
+      const exact = at && (heardTime(recordingFile, score.bars[at.bar.index]?.id, at.beat) ?? recordingTime(at.tick));
       if (!at || exact === null) return; // in another file's bars
       if (!at.allowed) return setTapProblem("A bar can't start inside a triplet");
       setSelection(null); // bars are about to be renumbered
@@ -148,9 +155,12 @@ export default function App() {
       // Going back (a loop, or a click) starts a new run.
       return last && time > last.time ? [...runs.slice(0, -1), [...run, tap]] : [...runs, [tap]];
     });
-  }, [recordingFile, timeline, player.live, recordingTime, score, startBar, untapBar]);
+  }, [recordingFile, timeline, player.live, recordingTime, heardTime, score, startBar, untapBar, editMode, selection]);
   useEffect(() => setTaps([]), [recordingFile]);
   const playing = player.state.playing;
+  useEffect(() => {
+    if (playing) cursorOnSelection.current = null;
+  }, [playing]);
   useEffect(() => {
     if (playing || !recordingFile || !tapsRef.current.length) return;
     setSelection(null);
@@ -189,6 +199,7 @@ export default function App() {
     if (selBar === undefined || player.live.current.playing) return;
     const bar = timelineRef.current.bars[selBar];
     if (bar) seekTick(selBeat != null ? (bar.beats[selBeat]?.tick ?? bar.start) : bar.start);
+    cursorOnSelection.current = player.live.current.seeks;
   }, [selBar, selBeat, seekTick, player.live]);
 
   /** Several bars selected: first and last index. */
