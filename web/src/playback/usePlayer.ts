@@ -59,6 +59,8 @@ export interface PlayerControls {
   seekTick(tick: number): void;
   /** Play a single beat (for checking an edit by ear). */
   playBeat(bar: number, beat: number): void;
+  /** Seconds into the recording for a tick, or null outside the recording's bars. */
+  recordingTime(tick: number): number | null;
 }
 
 /** Live playback position, updated outside React so a cursor can animate every frame. */
@@ -189,6 +191,8 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
     };
   }, []);
 
+  const currentTick = useCallback(() => (modeRef.current ? liveRef.current.tick : (apiRef.current?.tickPosition ?? 0)), []);
+
   // Rebuild alphaTab's score when ours changes (e.g. more lines parsed), keeping position.
   const atScore = useMemo(() => (score.bars.length ? toAlphaTab(score, { program }) : null), [score, program]);
   useEffect(() => {
@@ -196,12 +200,22 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
     if (!api || !atScore) return;
     // Until the player has been put back where it was, its position reports are ignored
     // (see `restoringRef`).
-    const keepTick = restoringRef.current?.tick ?? api.tickPosition;
+    let keepTick = restoringRef.current?.tick ?? currentTick();
     // Carry on playing after an edit made while playing.
     const wasPlaying = !modeRef.current && api.playerState === alphaTab.synth.PlayerState.Playing;
     startsRef.current = barStartTicks(atScore);
     endsRef.current = atScore.masterBars.map((mb) => mb.start + mb.calculateDuration());
+    // When the recording's bars were re-divided (bar starts tapped, bars deleted), stay at
+    // the same moment of the recording rather than the same tick.
+    const old = syncRef.current;
+    if (old && media && old.bars !== media.bars && keepTick >= old.starts[old.firstBar]) {
+      const sync = { firstBar: media.firstBar, bars: media.bars, starts: startsRef.current, ends: endsRef.current };
+      const t = tickToTime(old, keepTick);
+      keepTick = timeToTick(sync, playableTime(sync, t) ?? t);
+    }
     const tick = Math.min(keepTick, endsRef.current[endsRef.current.length - 1] ?? 0);
+    // With the recording playing, its own time sets the position.
+    if (!modeRef.current || !liveRef.current.playing) Object.assign(liveRef.current, { tick, at: performance.now() });
     restoringRef.current = { tick, sent: false, until: performance.now() + RELOAD_MS };
     setState((s) => ({ ...s, barCount: atScore.masterBars.length, bar: barAtTick(startsRef.current, tick) }));
     let timer = 0;
@@ -310,8 +324,6 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
   }, []);
   useEffect(() => () => cancelAnimationFrame(frameRef.current), []);
 
-  const currentTick = useCallback(() => (modeRef.current ? liveRef.current.tick : (apiRef.current?.tickPosition ?? 0)), []);
-
   const seekTick = useCallback((tick: number) => {
     const api = apiRef.current;
     if (!api) return;
@@ -411,6 +423,12 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
       playBeat: (bar: number, beat: number) => {
         const b = atScore?.tracks[0]?.staves[0]?.bars[bar]?.voices[0]?.beats[beat];
         if (b && apiRef.current) apiRef.current.playBeat(b);
+      },
+      recordingTime: (tick: number) => {
+        const sync = syncRef.current;
+        if (!sync) return null;
+        const last = Math.min(sync.starts.length, sync.firstBar + sync.bars.length) - 1;
+        return tick < sync.starts[sync.firstBar] || tick >= sync.ends[last] ? null : tickToTime(sync, tick);
       },
     }),
     [seekTick, score.tempo, atScore, currentTick, followRecording],

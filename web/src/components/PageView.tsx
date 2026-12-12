@@ -20,6 +20,8 @@ interface Props {
   selected?: { bar: number; beat: number | null };
   /** Range of bars selected (first and last index), if several are. */
   range?: [number, number];
+  /** Bar starts just tapped, not yet drawn as bar lines: page x and line of tab. */
+  taps?: { x: number; system: number }[];
   registerCursor?: (page: number, target: CursorTarget | null) => void;
   /** A low-confidence bar's buttons: have Claude check it, or accept it as read. */
   onReview?: (index: number, action: 'check' | 'accept') => void;
@@ -28,7 +30,7 @@ interface Props {
 /** Displays one rasterised page with an SVG overlay in page-pixel coordinates.
  *  The overlay scales with the canvas, so everything drawn on it (layout, parsed notes,
  *  playback cursor) uses the same coordinates as layout detection. */
-export const PageView = memo(function PageView({ page, systems, bars, showLayout, showNotes, onBarClick, clickTitle, selected, range, registerCursor, onReview }: Props) {
+export const PageView = memo(function PageView({ page, systems, bars, showLayout, showNotes, onBarClick, clickTitle, selected, range, taps, registerCursor, onReview }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const lineRef = useRef<SVGLineElement>(null);
@@ -81,6 +83,7 @@ export const PageView = memo(function PageView({ page, systems, bars, showLayout
                   <title>{`${clickTitle ?? 'Play from here'} (bar ${b.bar?.number ?? b.index + 1})`}</title>
                 </rect>
               )}
+              {b.tapped && <TapMark x={b.x0} system={s} />}
               {b.problem && <ProblemBar bar={b} system={s} />}
               {b.review && <LowConfidenceBar bar={b} system={s} onReview={onReview} />}
               {showNotes && b.bar && <ParsedNotes bar={b} system={s} />}
@@ -91,6 +94,10 @@ export const PageView = memo(function PageView({ page, systems, bars, showLayout
               )}
             </g>
           );
+        })}
+        {taps?.map((t, i) => {
+          const s = systemByIndex.get(t.system);
+          return s && <TapMark key={i} x={t.x} system={s} line />;
         })}
         <line ref={lineRef} className="cursor-line" style={{ visibility: 'hidden' }} />
       </svg>
@@ -112,6 +119,21 @@ function LayoutDebug({ system: s }: { system: SystemRef }) {
           </text>
         </g>
       ))}
+    </g>
+  );
+}
+
+/** A bar start the user tapped: a small pointer under the tab (the bar number is above it),
+ *  and a line until it's drawn. */
+function TapMark({ x, system: s, line }: { x: number; system: SystemRef; line?: boolean }) {
+  const sp = s.spacing;
+  const y = s.lines[5] + sp * 0.15;
+  return (
+    <g className="tap-mark">
+      <path d={`M${x - sp * 0.35} ${y + sp * 0.55}h${sp * 0.7}L${x} ${y}z`}>
+        <title>You tapped this bar start</title>
+      </path>
+      {line && <line x1={x} x2={x} y1={s.lines[0]} y2={s.lines[5]} strokeWidth={Math.max(2, sp * 0.15)} />}
     </g>
   );
 }

@@ -6,8 +6,8 @@ import { BarTools } from './components/BarTools';
 import { nearestBeat } from './editor/edits';
 import { DEFAULT_PROGRAM } from './playback/toAlphaTab';
 import { usePlayer, type Hear, type RecordingMedia } from './playback/usePlayer';
-import { useCursor } from './playback/useCursor';
-import { buildTimeline, tickAtClick } from './playback/timeline';
+import { liveTick, useCursor } from './playback/useCursor';
+import { barIndexAt, buildTimeline, cursorAt, tickAtClick } from './playback/timeline';
 import { useTabDocument } from './state/useTabDocument';
 import { download, fileNameFor, isProjectFileName, projectNameOf, saveProjectFile, type SaveHandle } from './state/project';
 import { ExportDialog, type ExportFormat, type ExportOptions } from './components/ExportDialog';
@@ -112,6 +112,51 @@ export default function App() {
   const registerCursor = useCursor(timeline, player.live, systems, scrollerRef);
   const { seekTick } = player.controls;
 
+  // Tapping the first beat of bars. While playing, taps wait (shown on the tab) until it
+  // stops, as redrawing moves the music on the page and would interrupt the sound.
+  const [taps, setTaps] = useState<{ tick: number; time: number }[][]>([]);
+  const tapsRef = useRef(taps);
+  tapsRef.current = taps;
+  const { recordingTime } = player.controls;
+  const { tapBars, untapBar } = doc;
+  const recordingFile = media?.file;
+  const onTap = useCallback(() => {
+    if (!recordingFile) return;
+    const tick = liveTick(timeline, player.live.current);
+    const time = recordingTime(tick);
+    if (time === null) return; // in another file's bars
+    if (!player.live.current.playing) {
+      const bar = timeline.bars[barIndexAt(timeline, tick)];
+      setSelection(null); // bars are about to be renumbered
+      if (bar && score.bars[bar.index]?.tapped && Math.abs(tick - bar.start) < 60) untapBar(recordingFile, time);
+      else tapBars(recordingFile, [[time]]);
+      return;
+    }
+    setTaps((runs) => {
+      const run = runs[runs.length - 1];
+      const last = run?.[run.length - 1];
+      const tap = { tick, time };
+      // Going back (a loop, or a click) starts a new run.
+      return last && time > last.time ? [...runs.slice(0, -1), [...run, tap]] : [...runs, [tap]];
+    });
+  }, [recordingFile, timeline, player.live, recordingTime, score, tapBars, untapBar]);
+  useEffect(() => setTaps([]), [recordingFile]);
+  const playing = player.state.playing;
+  useEffect(() => {
+    if (playing || !recordingFile || !tapsRef.current.length) return;
+    setSelection(null);
+    tapBars(recordingFile, tapsRef.current.map((run) => run.map((t) => t.time)));
+    setTaps([]);
+  }, [playing, recordingFile, tapBars]);
+  const tapMarks = useMemo(
+    () =>
+      taps.flat().flatMap(({ tick }) => {
+        const at = cursorAt(timeline, tick);
+        return at ? [{ page: at.bar.page, system: at.bar.system, x: at.x }] : [];
+      }),
+    [taps, timeline],
+  );
+
   // In edit mode a click selects the nearest beat (Shift-click: a range of bars from the
   // one selected); otherwise it seeks there.
   const onBarClick = useCallback(
@@ -149,6 +194,10 @@ export default function App() {
         bars: score.bars.filter((b) => b.page === p.index),
       })),
     [pages, systems, score],
+  );
+  const tapsByPage = useMemo(
+    () => new Map([...new Set(tapMarks.map((t) => t.page))].map((page) => [page, tapMarks.filter((t) => t.page === page)])),
+    [tapMarks],
   );
 
   // The bar being edited, located within its line.
@@ -498,6 +547,23 @@ export default function App() {
           hear={media ? { value: hear, onChange: setHear } : undefined}
           loopBars={loopBars}
           onLoopBars={setLoopBars}
+          taps={
+            recordingFile && {
+              onTap,
+              waiting: taps.flat().length,
+              any: !!recording?.transcription?.barTaps?.length,
+              onUndo: doc.canUndoTaps(recordingFile)
+                ? () => {
+                    setSelection(null);
+                    doc.undoTaps(recordingFile);
+                  }
+                : undefined,
+              onClear: () => {
+                setSelection(null);
+                doc.clearTaps(recordingFile);
+              },
+            }
+          }
         />
       )}
 
@@ -533,6 +599,7 @@ export default function App() {
                 clickTitle={editMode ? 'Edit this beat' : 'Play from here'}
                 selected={sel && sel.scoreBar.page === p.index ? { bar: selection!.bar, beat: sel.beat } : undefined}
                 range={range}
+                taps={tapsByPage.get(p.index)}
                 registerCursor={registerCursor}
                 onReview={(index, action) =>
                   action === 'check' ? void doc.checkBars([index]) : doc.acceptBars([index])

@@ -248,9 +248,10 @@ describe('arrange in compound time', () => {
 
   it('reports where each beat falls', () => {
     const r = arrange(compoundPiece(), { tuning: STANDARD, timeSignature: [12, 8] });
-    expect(r.beatTimes).toHaveLength(r.bars.length * 4 + 1);
-    expect(r.beatTimes[0]).toBeCloseTo(r.startTime);
-    expect(r.beatTimes[1] - r.beatTimes[0]).toBeCloseTo(0.45, 1);
+    expect(r.places).toHaveLength(r.bars.length);
+    expect(r.places.every((p) => p.times.length === 5)).toBe(true);
+    expect(r.places[0].times[0]).toBeCloseTo(r.startTime);
+    expect(r.places[0].times[1] - r.places[0].times[0]).toBeCloseTo(0.45, 1);
   });
 
   it('keeps every bar whole on random input in 6/8 and 9/8', () => {

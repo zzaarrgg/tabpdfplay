@@ -263,3 +263,9 @@ body { margin: 0; }
 .button.danger:hover { background: #fbeceb; }
 .editor-row input[type='text'] { font: inherit; padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; min-width: 0; flex: 1; }
 .pages .overlay { user-select: none; }
+
+/* Bar starts tapped by the user. */
+.bar-taps { display: flex; align-items: center; gap: 6px; }
+.tap-mark { pointer-events: none; }
+.tap-mark path { fill: #0a8f5b; }
+.tap-mark line { stroke: #0a8f5b; }

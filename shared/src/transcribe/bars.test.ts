@@ -1,0 +1,159 @@
+import { describe, expect, it } from 'vitest';
+import { arrange, type Arrangement } from './arrange.ts';
+import { recutBar, type PlacedBar } from './recut.ts';
+import { beatLength, checkBarLengths } from '../rhythm.ts';
+import { formatBeat, parseBeat } from '../beat.ts';
+import type { Detection } from './detection.ts';
+import type { Bar } from '../model.ts';
+
+const TUNING = [64, 59, 55, 50, 45, 40];
+const BEAT = 0.5;
+
+/** Eighth notes, one per pitch (0 = none), with the beats heard and bar starts 4 beats apart. */
+function eighths(pitches: number[], downbeatEvery = 4): Detection {
+  const at = (i: number) => 1 + (i * BEAT) / 2;
+  const beats = Array.from({ length: Math.ceil(pitches.length / 2) + 1 }, (_, i) => 1 + i * BEAT);
+  return {
+    version: 1,
+    duration: at(pitches.length) + 1,
+    notes: pitches.flatMap((pitch, i) => (pitch ? [{ start: at(i), end: at(i + 1), pitch, velocity: 0.7 }] : [])),
+    beats,
+    downbeats: beats.filter((_, i) => i % downbeatEvery === 0),
+  };
+}
+
+/** Seconds of eighth note i. */
+const t = (i: number) => 1 + (i * BEAT) / 2;
+
+/** Every note struck: when (ticks), and where on the neck. */
+function struck(a: Arrangement): string[] {
+  return a.bars.flatMap((b, j) => {
+    let tick = a.places[j].start;
+    return b.beats.flatMap((x) => {
+      const here = x.notes.filter((n) => !n.tie).map((n) => `${Math.round(tick)} ${n.string}:${n.fret}`);
+      tick += beatLength(x) * 96;
+      return here;
+    });
+  });
+}
+const starts = (a: Arrangement) => a.places.map((p) => p.times[0]);
+const lengths = (a: Arrangement) => a.places.map((p) => (p.end - p.start) / 12);
+const whole = (bars: Bar[]) => expect([...checkBarLengths(bars, null).values()]).toEqual([]);
+
+/** Notes at random, so no phrase repeats. */
+function scale(n: number): number[] {
+  let seed = 77;
+  return Array.from({ length: n }, () => 52 + ((seed = (seed * 16807) % 2147483647) % 24));
+}
+
+describe('bars from taps', () => {
+  it('moves the bar lines to the taps and keeps every note where it was', () => {
+    const d = eighths(scale(64));
+    const before = arrange(d, { tuning: TUNING });
+    // Really starts on the third beat.
+    const after = arrange(d, { tuning: TUNING, barTaps: [[4, 12, 20].map(t)] });
+    expect(struck(after)).toEqual(struck(before));
+    whole(after.bars);
+    for (const i of [4, 12, 20, 28, 36, 44, 52]) expect(starts(after).some((s) => Math.abs(s - t(i)) < 1e-6)).toBe(true);
+    expect(after.places.filter((p) => p.tapped).map((p) => p.times[0])).toEqual([4, 12, 20].map((i) => expect.closeTo(t(i))));
+    expect(after.timeSignature).toEqual([4, 4]);
+  });
+
+  it('takes the bar length from the taps, for the bars before and after them too', () => {
+    const d = eighths(scale(72));
+    const r = arrange(d, { tuning: TUNING, barTaps: [[24, 30, 36, 42].map(t)] });
+    expect(r.timeSignature).toEqual([3, 4]);
+    expect(new Set(lengths(r))).toEqual(new Set([6]));
+    // Unless a time signature was asked for: then only the tapped bars differ.
+    const asked = arrange(d, { tuning: TUNING, timeSignature: [4, 4], barTaps: [[24, 30, 36, 42].map(t)] });
+    expect(asked.timeSignature).toEqual([4, 4]);
+    expect(lengths(asked).filter((l) => l === 6)).toHaveLength(3);
+    whole(asked.bars);
+  });
+
+  it('writes tapped bars of any length, on the off-beat if need be', () => {
+    const d = eighths(scale(64));
+    const before = arrange(d, { tuning: TUNING });
+    const r = arrange(d, { tuning: TUNING, barTaps: [[8, 16, 21, 29, 37].map(t)] });
+    for (const i of [8, 16, 21, 29, 37]) expect(starts(r).some((s) => Math.abs(s - t(i)) < 1e-6)).toBe(true);
+    expect(r.bars.filter((b) => b.timeSignature?.join('/') === '5/8')).toHaveLength(1);
+    expect(struck(r)).toEqual(struck(before));
+    whole(r.bars);
+  });
+
+  it('allows for uneven tapping, late throughout, and a missed tap', () => {
+    const d = eighths(scale(96));
+    const off = [0.02, -0.03, 0.01, 0.03, -0.02, 0];
+    const r = arrange(d, { tuning: TUNING, barTaps: [[4, 12, 20, 36, 44, 52].map((i, k) => t(i) + 0.09 + off[k])] });
+    for (const i of [4, 12, 20, 28, 36, 44, 52]) expect(starts(r).some((s) => Math.abs(s - t(i)) < 1e-6)).toBe(true);
+    expect(new Set(lengths(r))).toEqual(new Set([8]));
+  });
+
+  it('finds a tapped phrase where it comes back after an odd bar', () => {
+    const phrase = scale(32);
+    const other = Array.from({ length: 21 }, (_, i) => 72 - ((i * 5) % 11));
+    const d = eighths([...phrase, ...other, ...phrase, ...other.slice(0, 11)]);
+    const r = arrange(d, { tuning: TUNING, barTaps: [[0, 8, 16, 24, 32].map(t)] });
+    // 53 eighths on: not a whole number of bars, nor of beats.
+    for (const i of [53, 61, 69, 77]) expect(starts(r).some((s) => Math.abs(s - t(i)) < 1e-6)).toBe(true);
+    whole(r.bars);
+  });
+
+  it('never divides a triplet', () => {
+    const d = eighths(scale(32));
+    // Beat 5 (eighths 8-9) becomes a triplet.
+    d.notes = d.notes.filter((n) => n.start < t(8) - 0.01 || n.start > t(10) - 0.01);
+    for (let k = 0; k < 3; k++) d.notes.push({ start: t(8) + (k * BEAT) / 3, end: t(8) + ((k + 1) * BEAT) / 3, pitch: 60 + k, velocity: 0.7 });
+    const before = arrange(d, { tuning: TUNING });
+    for (const i of [7, 9, 11]) {
+      const r = arrange(d, { tuning: TUNING, barTaps: [[t(i)]] });
+      expect(struck(r)).toEqual(struck(before));
+      whole(r.bars);
+    }
+  });
+
+  it('keeps what is beside a deleted stretch, whatever the bars', () => {
+    const d = eighths(scale(80));
+    const r = arrange(d, { tuning: TUNING, cuts: [[t(24), t(40)]], barTaps: [[45, 53, 61].map(t)] });
+    for (const i of [24, 40, 45, 53, 61]) expect(starts(r).some((s) => Math.abs(s - t(i)) < 1e-6)).toBe(true);
+    whole(r.bars);
+  });
+
+  it('always writes whole bars with the same notes, wherever the taps are', () => {
+    let seed = 5;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let k = 0; k < 40; k++) {
+      const d = eighths(scale(60).map((p) => (rnd() < 0.2 ? 0 : p)));
+      for (const n of d.notes) n.start += (rnd() - 0.5) * 0.15;
+      const ts = ([undefined, [3, 4], [6, 8], [12, 8]] as const)[k % 4] as [number, number] | undefined;
+      const barTaps = Array.from({ length: 1 + (k % 3) }, (_, r) => Array.from({ length: 1 + Math.floor(rnd() * 5) }, (_, i) => r * 5 + rnd() + i * 0.9));
+      const before = arrange(d, { tuning: TUNING, timeSignature: ts });
+      const after = arrange(d, { tuning: TUNING, timeSignature: ts, barTaps });
+      expect(struck(after)).toEqual(struck(before));
+      whole(after.bars);
+      after.places.slice(1).forEach((p, j) => expect(p.start).toBe(after.places[j].end));
+    }
+  });
+});
+
+describe('recutBar', () => {
+  const bar = (beats: string[], start: number): PlacedBar => ({ bar: { number: null, timeSignature: null, tempo: null, beats: beats.map((b) => parseBeat(`0 ${b}`)) }, start, end: start + 96 });
+  const text = (beats: ReturnType<typeof recutBar>) => beats?.map((b) => formatBeat({ ...b, x: 0 }));
+  const want = (beats: string[]) => beats.map((b) => formatBeat(parseBeat(`0 ${b}`)));
+
+  it('splits notes held over the new bar line, and joins ones split at the old', () => {
+    const bars = [bar(['2 1:3', '2 2:1'], 0), bar(['4 2:1t', '4 1:0', '2 1:1'], 96)];
+    expect(text(recutBar(bars, 24, 120, 24))).toEqual(want(['4 1:3t', '2. 2:1']));
+    expect(text(recutBar(bars, 72, 168, 24))).toEqual(want(['2 2:1t', '4 1:0', '4 1:1']));
+  });
+
+  it('gives null for a bar line inside a triplet, or an over-full bar', () => {
+    const triplet = [bar(['8t3 1:1', '8t3 1:2', '8t3 1:3', '2. 1:0'], 0)];
+    expect(recutBar(triplet, 12, 96, 24)).toBeNull();
+    expect(recutBar([bar(['1 1:1', '4 1:2'], 0)], 0, 48, 24)).toBeNull();
+  });
+
+  it('fills a short bar with a rest', () => {
+    expect(text(recutBar([bar(['2 1:1'], 0)], 0, 96, 24))).toEqual(want(['2 1:1', '2 R']));
+  });
+});

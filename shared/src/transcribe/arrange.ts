@@ -13,7 +13,8 @@
  */
 import type { Bar, Beat, Duration, Note } from '../model.ts';
 import type { Detection, DetectedNote } from './detection.ts';
-import { beatPosition, barTempos, buildGrid, tempoMarks, type BeatGrid } from './grid.ts';
+import { beatPosition, buildGrid, tempoMarks, timeAtBeat, type BeatGrid } from './grid.ts';
+import { EIGHTH, placeBars } from './bars.ts';
 import { fretChords, type Position } from './fretting.ts';
 import { findMetre } from './metre.ts';
 import { dropUnlikely } from './likely.ts';
@@ -38,6 +39,13 @@ export interface ArrangeOptions {
   /** Use the beat tracker's beats as they are, instead of re-tracking (retrack.ts). */
   trackerBeats?: boolean;
   maxFret?: number;
+  /** First beats of bars tapped by the user: runs of times in seconds, each tapped in one
+   *  go. Bar lines go there, and in between and around as the taps suggest (bars.ts); the
+   *  notes keep their timing. Absent: bars follow the bar starts heard. */
+  barTaps?: number[][];
+  /** With `barTaps`: stretches whose bars were deleted, in seconds. Bars end and start at
+   *  their edges, so nothing next to them is lost or comes back. */
+  cuts?: [number, number][];
 }
 
 /** Beats per bar, and whether each beat is a dotted quarter (compound) or a quarter. */
@@ -61,15 +69,24 @@ export function metreOf(ts: [number, number]): Metre | null {
 /** Time signatures offered for recordings. */
 export const TIME_SIGNATURES: [number, number][] = [[2, 4], [3, 4], [4, 4], [6, 8], [9, 8], [12, 8]];
 
+/** Where a written bar falls in the recording and on the timeline. */
+export interface BarPlace {
+  /** Seconds at evenly spaced points through the bar (its beats, or eighth notes if it
+   *  isn't made of whole beats as found), then where it ends. */
+  times: number[];
+  /** Start and end in ticks. A recording's ticks don't depend on its bar lines. */
+  start: number;
+  end: number;
+  /** The user tapped this bar's first beat. */
+  tapped: boolean;
+}
+
 export interface Arrangement {
   bars: Bar[];
-  /** The time signature written, and whether it was chosen from the notes. */
+  places: BarPlace[];
+  /** The usual time signature written, and whether it was chosen from the notes. */
   timeSignature: [number, number];
   autoTimeSignature: boolean;
-  /** Where each beat of the written bars falls in the recording, in seconds: bar j beat
-   *  k is beatTimes[j * beatsPerBar + k]; the last entry ends the last bar. */
-  beatTimes: number[];
-  beatsPerBar: number;
   /** Quarter notes per beat: 1, or 1.5 in compound time. */
   beatQuarters: number;
   /** Time in seconds where bar 0 starts in the recording. */
@@ -87,6 +104,11 @@ interface Event {
   /** Seconds: first note's start, and the longest note's end. */
   start: number;
   end: number;
+}
+
+/** The time signature of a bar `ticks` long: quarters if whole, else eighths. */
+export function barSignature(ticks: number, compound: boolean): [number, number] {
+  return !compound && ticks % QUARTER === 0 ? [ticks / QUARTER, 4] : [ticks / EIGHTH, 8];
 }
 
 /** A stretch of the timeline: a chord (or its tied continuation) or a rest. */
@@ -124,7 +146,7 @@ export function dropOvertones(notes: DetectedNote[]): DetectedNote[] {
 // ---------------------------------------------------------------------------
 // Snapping to the grid
 
-type Split = 3 | 4 | 6 | 8 | 12;
+export type Split = 3 | 4 | 6 | 8 | 12;
 
 /**
  * Choose each beat's split from the notes in it. Simple time: straight sixteenths (4),
@@ -166,7 +188,7 @@ function subdivisions(positions: number[], beatCount: number, compound: boolean,
 }
 
 /** The grid: ticks per beat and each beat's split. */
-interface Grid {
+export interface Grid {
   beat: number;
   split: Split[];
 }
@@ -210,18 +232,22 @@ const TRIPLET: Record<number, Value> = {
 };
 
 /**
- * Split [from, to) within one bar into note values. Pieces never cross a beat unless
- * they start on one and are a whole number of beats long (or a dotted quarter in a
- * straight beat), which keeps the beats readable.
+ * Split [from, to) within one bar into note values. Pieces never cross a beat of the bar
+ * unless they start on one and are a whole number of beats long (or a dotted quarter in a
+ * straight beat), which keeps the beats readable. A bar can start between the beats found
+ * (bars.ts); triplets then stay whole, across the bar's own beats.
  */
-function noteValues(from: number, to: number, barStart: number, g: Grid, compound: boolean): { at: number; len: number; value: Value }[] {
+export function noteValues(from: number, to: number, barStart: number, g: Grid, compound: boolean): { at: number; len: number; value: Value }[] {
+  const triplet = (k: number) => !compound && g.split[k] === 3;
   // First split at every beat line.
   const pieces: { at: number; len: number; triplet: boolean }[] = [];
   let t = from;
   while (t < to) {
-    const k = Math.floor(t / g.beat);
-    const end = Math.min(to, (k + 1) * g.beat);
-    pieces.push({ at: t, len: end - t, triplet: !compound && g.split[k] === 3 });
+    const found = Math.floor(t / g.beat);
+    const nextFound = (found + 1) * g.beat;
+    const line = barStart + (Math.floor((t - barStart) / g.beat) + 1) * g.beat;
+    const end = Math.min(to, triplet(found) ? nextFound : triplet(found + 1) ? Math.min(line, nextFound) : line);
+    pieces.push({ at: t, len: end - t, triplet: triplet(found) });
     t = end;
   }
   // Then join straight pieces back together where one note value covers them.
@@ -281,7 +307,7 @@ export function arrange(detection: Detection, opts: ArrangeOptions): Arrangement
   // sit near real note starts, and without them compound time was chosen for 4 more of
   // GuitarSet's 360 tracks (all 4/4).
   const heard = opts.keepUnlikely ? notes : dropOvertones(repeats.notes);
-  const empty: Arrangement = { bars: [], timeSignature: [4, 4], autoTimeSignature: true, beatTimes: [], beatsPerBar: 4, beatQuarters: 1, startTime: 0, warnings };
+  const empty: Arrangement = { bars: [], timeSignature: [4, 4], autoTimeSignature: true, places: [], beatQuarters: 1, startTime: 0, warnings };
   if (!notes.length) return { ...empty, warnings: [...warnings, 'No notes were heard in this recording.'] };
 
   const from = notes[0].start;
@@ -302,7 +328,7 @@ export function arrange(detection: Detection, opts: ArrangeOptions): Arrangement
   const n = grid.beatsPerBar;
   const compound = counted.compound;
   const metre: Metre = { beatsPerBar: n, compound };
-  const timeSignature = timeSignatureOf(metre);
+  let timeSignature = timeSignatureOf(metre);
   const beatQuarters = compound ? 1.5 : 1;
   const BEAT = QUARTER * beatQuarters;
   const barTicks = n * BEAT;
@@ -331,13 +357,42 @@ export function arrange(detection: Detection, opts: ArrangeOptions): Arrangement
     });
   if (tooMany) warnings.push(`${tooMany} quiet notes were left out of chords with more than 6 notes.`);
 
+  // Bar lines, in ticks: every barTicks, or where the user's taps say.
+  let lines = Array.from({ length: grid.barCount + 1 }, (_, j) => j * barTicks);
+  let tapped = new Set<number>();
+  if (opts.barTaps?.some((run) => run.length)) {
+    const placed = placeBars({
+      taps: opts.barTaps,
+      cuts: opts.cuts,
+      events: events.map((e) => ({
+        tick: e.tick,
+        time: e.start,
+        pitches: e.notes.map((x) => x.pitch),
+        weight: e.notes.reduce((w, x) => w + x.velocity * (x.pitch < 52 ? 1.5 : 1), 0),
+      })),
+      downbeats: detection.downbeats,
+      from: events[0].tick,
+      to: Math.max(events[events.length - 1].endTick, events[events.length - 1].tick + BEAT),
+      beat: BEAT,
+      bar: barTicks,
+      fixed: !!wanted,
+      tickAt: (t) => beatPosition(grid, t) * BEAT,
+      timeAt: (tick) => timeAtBeat(grid, tick / BEAT),
+      allowed: (tick) => compound || tick % BEAT === 0 || subdiv.split[Math.floor(tick / BEAT)] !== 3,
+    });
+    lines = placed.lines;
+    tapped = placed.tapped;
+    timeSignature = barSignature(placed.bar, compound);
+  }
+  const barCount = lines.length - 1;
+
   // Lay events and rests along the timeline. Each chord lasts until the next one, unless
   // it clearly stops early: it sounds for under 60% of the time to the next chord and
   // leaves at least one step free (then a rest fills the gap). Notes that keep sounding
   // well past the next chord are marked let ring.
-  const endTick = grid.barCount * barTicks;
+  const endTick = lines[barCount];
   const spans: Span[] = [];
-  if (events[0].tick > 0) spans.push({ from: 0, to: events[0].tick, event: null, letRing: false });
+  if (events[0].tick > lines[0]) spans.push({ from: lines[0], to: events[0].tick, event: null, letRing: false });
   events.forEach((e, i) => {
     const nextEvent = events[i + 1];
     // The last chord runs on to the next beat line if it nearly reaches it.
@@ -361,22 +416,25 @@ export function arrange(detection: Detection, opts: ArrangeOptions): Arrangement
 
   // Cut spans into bars and note values.
   // Tempo marks are in quarter notes per minute (a dotted-quarter beat is 1.5 quarters).
-  const tempos = tempoMarks(barTempos(grid).map((t) => t * beatQuarters));
-  const bars: Bar[] = Array.from({ length: grid.barCount }, (_, j) => ({
+  const timeAt = (tick: number) => timeAtBeat(grid, tick / BEAT);
+  const tempos = tempoMarks(lines.slice(1).map((end, j) => (60 * (end - lines[j])) / QUARTER / (timeAt(end) - timeAt(lines[j]))));
+  const signatures = lines.slice(1).map((end, j) => barSignature(end - lines[j], compound));
+  const bars: Bar[] = signatures.map((ts, j) => ({
     number: j + 1,
-    timeSignature: j === 0 ? timeSignature : null,
+    timeSignature: j === 0 || ts.join() !== signatures[j - 1].join() ? ts : null,
     tempo: tempos[j] ?? null,
     beats: [],
   }));
+  let j = 0;
   for (const s of spans) {
     let t = s.from;
     let first = true;
     while (t < s.to) {
-      const j = Math.floor(t / barTicks);
-      const barStart = j * barTicks;
-      const end = Math.min(s.to, barStart + barTicks);
+      while (lines[j + 1] <= t) j++;
+      const barStart = lines[j];
+      const end = Math.min(s.to, lines[j + 1]);
       for (const piece of noteValues(t, end, barStart, subdiv, compound)) {
-        bars[j].beats.push(makeBeat(piece, s, first, events, fretted.fingerings, barStart, barTicks));
+        bars[j].beats.push(makeBeat(piece, s, first, events, fretted.fingerings, barStart, lines[j + 1] - barStart));
         first = false;
       }
       t = end;
@@ -390,17 +448,24 @@ export function arrange(detection: Detection, opts: ArrangeOptions): Arrangement
   let lastBar = bars.length - 1;
   while (lastBar > firstBar && !sounding(bars[lastBar])) lastBar--;
   const kept = bars.slice(firstBar, lastBar + 1).map((b, i) => ({ ...b, number: i + 1 }));
-  kept[0].timeSignature = timeSignature;
+  kept[0].timeSignature = signatures[firstBar];
+  const places = kept.map((_, i): BarPlace => {
+    const start = lines[firstBar + i];
+    const end = lines[firstBar + i + 1];
+    // Points on the beats found, so playing the recording follows them.
+    const every = start % BEAT === 0 && end % BEAT === 0 ? BEAT : EIGHTH;
+    const times = Array.from({ length: (end - start) / every + 1 }, (_, k) => timeAt(start + k * every));
+    return { times, start, end, tapped: tapped.has(start) };
+  });
   kept[0].tempo ??= bars.slice(0, firstBar + 1).reverse().find((b) => b.tempo)?.tempo ?? null;
 
   return {
     bars: kept,
     timeSignature,
     autoTimeSignature: !wanted,
-    beatTimes: grid.times.slice(firstBar * n, (lastBar + 1) * n + 1),
-    beatsPerBar: n,
+    places,
     beatQuarters,
-    startTime: grid.times[firstBar * n],
+    startTime: places[0].times[0],
     warnings,
   };
 }

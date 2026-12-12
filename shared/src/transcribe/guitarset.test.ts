@@ -92,8 +92,9 @@ describe.skipIf(!available)('GuitarSet', () => {
       add(`compound ${kind}`, r.beatQuarters > 1 ? 1 : 0);
       add(`beats tracker ${kind}`, beatF(truth.beats, det.beats));
       add(`beats tracker any level ${kind}`, anyLevelF(truth.beats, det.beats));
-      add(`beats written ${kind}`, beatF(truth.beats, r.beatTimes));
-      add(`beats written any level ${kind}`, anyLevelF(truth.beats, r.beatTimes));
+      const written = [...r.places.flatMap((p) => p.times.slice(0, -1)), ...(r.places.at(-1)?.times.slice(-1) ?? [])];
+      add(`beats written ${kind}`, beatF(truth.beats, written));
+      add(`beats written any level ${kind}`, anyLevelF(truth.beats, written));
 
       // Frets for the true notes (so detection errors don't count): notes struck together
       // form a chord.

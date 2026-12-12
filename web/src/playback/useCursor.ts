@@ -16,6 +16,13 @@ export interface CursorTarget {
 /** Never estimate more than this far past the last position the player reported. */
 const MAX_EXTRAPOLATE_MS = 300;
 
+/** The playback position now: the last one reported, carried on by the time since. */
+export function liveTick(timeline: Timeline, pos: LivePosition): number {
+  if (!pos.playing) return pos.tick;
+  const elapsed = Math.min(performance.now() - pos.at, MAX_EXTRAPOLATE_MS);
+  return pos.tick + elapsed * ticksPerMs(timeline, pos.tick, pos.speed);
+}
+
 export function useCursor(
   timeline: Timeline,
   live: RefObject<LivePosition>,
@@ -40,12 +47,7 @@ export function useCursor(
     const tick = () => {
       frame = requestAnimationFrame(tick);
       const pos = live.current;
-      let t = pos.tick;
-      if (pos.playing) {
-        const elapsed = Math.min(performance.now() - pos.at, MAX_EXTRAPOLATE_MS);
-        t += elapsed * ticksPerMs(timeline, pos.tick, pos.speed);
-      }
-      const cursor = cursorAt(timeline, Math.min(t, timeline.endTick));
+      const cursor = cursorAt(timeline, Math.min(liveTick(timeline, pos), timeline.endTick));
       if (!cursor) return;
       const sys = systemByIndex.get(cursor.bar.system);
       if (!sys) return;

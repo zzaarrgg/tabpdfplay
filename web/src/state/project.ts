@@ -157,11 +157,11 @@ function isSavedTranscription(x: unknown): x is SavedTranscription {
 
 const isTime = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 
-/** A transcription without any deleted stretches, titles or page breaks that don't make
+/** A transcription without any deleted stretches, titles, page breaks or taps that don't make
  *  sense (they're dropped rather than losing the whole recording). */
 function withValidMarks(t: SavedTranscription): SavedTranscription {
   // slowerBeat: an option (beats twice as long) no longer offered; such recordings are counted afresh.
-  const { cuts, sections, pageBreaks, keepAllNotes, slowerBeat: _, ...rest } = t as SavedTranscription & { slowerBeat?: unknown };
+  const { cuts, sections, pageBreaks, keepAllNotes, barTaps, slowerBeat: _, ...rest } = t as SavedTranscription & { slowerBeat?: unknown };
   const out: SavedTranscription = rest;
   if (keepAllNotes === true) out.keepAllNotes = true;
   const okCuts = Array.isArray(cuts) ? cuts.filter((c) => Array.isArray(c) && c.length === 2 && isTime(c[0]) && isTime(c[1]) && c[0] <= c[1]) : [];
@@ -170,6 +170,8 @@ function withValidMarks(t: SavedTranscription): SavedTranscription {
   if (okCuts.length) out.cuts = okCuts;
   if (okSections.length) out.sections = okSections;
   if (okBreaks.length) out.pageBreaks = okBreaks;
+  const okTaps = Array.isArray(barTaps) ? barTaps.filter((r) => Array.isArray(r) && r.length && r.every(isTime)) : [];
+  if (okTaps.length) out.barTaps = okTaps;
   return out;
 }
 

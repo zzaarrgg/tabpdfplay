@@ -9,7 +9,7 @@
  * a project rebuilds exactly the same bars without the server.
  */
 import * as alphaTab from '@coderline/alphatab';
-import { arrange, type Bar, type Beat, type Detection, type TranscribeResponse } from '@tabpdfplay/shared';
+import { arrange, type Bar, type BarPlace, type Beat, type Detection, type TranscribeResponse } from '@tabpdfplay/shared';
 import type { Score, ScoreBar } from '../model/score';
 import { toAlphaTab } from '../playback/toAlphaTab';
 import type { Tuning } from '../model/tuning';
@@ -40,19 +40,59 @@ export interface SavedTranscription {
   sections?: { at: number; title: string }[];
   /** A new page starts with the bar playing at each of these times. */
   pageBreaks?: number[];
+  /** First beats of bars, tapped by the user (shared bars.ts): runs of times in seconds,
+   *  each tapped in one go. */
+  barTaps?: number[][];
 }
 
 /** Where the beats of a recording's bars fall in it (from arrange()), for playing the
- *  recording in step with the tab. `bars[j]` holds bar j's beat times plus the time it
- *  ends; deleted bars leave gaps between one bar's end and the next one's start. */
+ *  recording in step with the tab. `bars[j]` holds bar j's beat times (or other evenly
+ *  spaced points) plus the time it ends; deleted bars leave gaps between one bar's end and
+ *  the next one's start. */
 export interface RecordingTiming {
   bars: number[][];
+  /** Each bar's start and end in arrange()'s ticks, which stay the same when bar lines move. */
+  ticks: [number, number][];
+  /** Ticks per beat. */
+  beat: number;
 }
 
-/** Section title and page break for each bar of a recording. */
+/** Section title and page break for each bar of a recording, and whether its start was tapped. */
 export interface BarMark {
   section?: string;
   pageBreak?: boolean;
+  tapped?: boolean;
+}
+
+/** Taps this close to a new run of taps are replaced by it, as a share of the bar there. */
+const TAP_REACH = 0.45;
+
+/**
+ * Add a run of taps. Earlier taps over the same stretch are replaced, so tapping a phrase
+ * again corrects it; `bars` are the bars as now drawn (RecordingTiming.bars).
+ */
+export function addTaps(runs: number[][] | undefined, run: number[], bars: number[][]): number[][] {
+  if (!run.length) return runs ?? [];
+  const taps = [...run].sort((a, b) => a - b);
+  const reach = (t: number) => {
+    const b = bars[barAtTime(bars, t) ?? bars.length - 1];
+    return b ? TAP_REACH * (b[b.length - 1] - b[0]) : 0;
+  };
+  const from = taps[0] - reach(taps[0]);
+  const to = taps[taps.length - 1] + reach(taps[taps.length - 1]);
+  const kept = (runs ?? []).flatMap((r) => [r.filter((t) => t < from), r.filter((t) => t > to)]);
+  return [...kept, taps].filter((r) => r.length).sort((a, b) => a[0] - b[0]);
+}
+
+/** Taps without the one that put a bar line at `time`. */
+export function removeTap(runs: number[][] | undefined, time: number, bars: number[][]): number[][] {
+  const all = (runs ?? []).flat();
+  if (!all.length) return [];
+  const nearest = all.reduce((a, b) => (Math.abs(b - time) < Math.abs(a - time) ? b : a));
+  const b = bars[barAtTime(bars, time) ?? bars.length - 1];
+  if (!b || Math.abs(nearest - time) > TAP_REACH * (b[b.length - 1] - b[0])) return runs ?? [];
+  // Split there, so the taps either side aren't taken for one long bar tapped in one go.
+  return (runs ?? []).flatMap((r) => (r.includes(nearest) ? [r.filter((t) => t < nearest), r.filter((t) => t > nearest)] : [r])).filter((r) => r.length);
 }
 
 /** The moment that stands for a bar: the middle of its first beat. */
@@ -107,18 +147,24 @@ export function transcriptionToScore(
   t: SavedTranscription,
   title: string,
 ): { score: alphaTab.model.Score; warnings: string[]; timeSignature: [number, number]; timing: RecordingTiming; marks: BarMark[] } {
-  const arranged = arrange(t.detection, { tuning: t.tuning, timeSignature: t.timeSignature, keepUnlikely: t.keepAllNotes });
-  const { warnings, timeSignature, beatTimes, beatsPerBar: n } = arranged;
+  const arranged = arrange(t.detection, {
+    tuning: t.tuning,
+    timeSignature: t.timeSignature,
+    keepUnlikely: t.keepAllNotes,
+    barTaps: t.barTaps,
+    cuts: t.cuts,
+  });
+  const { warnings, timeSignature, places } = arranged;
   if (!arranged.bars.length) throw new Error(warnings.join(' ') || 'No notes were heard in this recording.');
 
   const cuts = t.cuts ?? [];
   const inCut = (time: number) => cuts.some(([a, b]) => time >= a && time <= b);
   let ts: [number, number] = timeSignature;
   let afterCut = false;
-  const kept: { bar: Bar; times: number[]; timeSignature: [number, number] }[] = [];
+  const kept: { bar: Bar; place: BarPlace; timeSignature: [number, number] }[] = [];
   arranged.bars.forEach((bar, j) => {
     ts = bar.timeSignature ?? ts;
-    const times = beatTimes.slice(j * n, (j + 1) * n + 1);
+    const { times } = places[j];
     const mid = (times[0] + times[times.length - 1]) / 2;
     if (inCut(mid)) {
       afterCut = true;
@@ -128,15 +174,23 @@ export function transcriptionToScore(
     // Notes held over from a deleted bar start here instead.
     if (afterCut && kept.length) beats = untieLeading(beats);
     afterCut = false;
-    kept.push({ bar: { ...bar, beats, number: kept.length + 1 }, times, timeSignature: ts });
+    kept.push({ bar: { ...bar, beats, number: kept.length + 1 }, place: places[j], timeSignature: ts });
   });
   if (!kept.length) throw new Error('Every bar of this recording has been deleted.');
   const first = kept[0].bar;
-  if (!first.timeSignature) first.timeSignature = kept[0].timeSignature;
+  // Bars either side of a deleted stretch may differ in length.
+  kept.forEach((k, i) => {
+    const changed = i === 0 || k.timeSignature.join() !== kept[i - 1].timeSignature.join();
+    k.bar.timeSignature = changed ? k.timeSignature : null;
+  });
   first.tempo ??= arranged.bars.find((b) => b.tempo)?.tempo ?? null;
 
-  const timing: RecordingTiming = { bars: kept.map((k) => k.times) };
-  const marks: BarMark[] = kept.map(() => ({}));
+  const timing: RecordingTiming = {
+    bars: kept.map((k) => k.place.times),
+    ticks: kept.map((k) => [k.place.start, k.place.end]),
+    beat: 24 * arranged.beatQuarters,
+  };
+  const marks: BarMark[] = kept.map((k) => (k.place.tapped ? { tapped: true } : {}));
   for (const s of t.sections ?? []) {
     const i = barAtTime(timing.bars, s.at);
     if (i !== null && s.title.trim()) marks[i].section = s.title.trim();

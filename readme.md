@@ -131,6 +131,23 @@ Both start the server (port 8787) and the web app. Stop them with Ctrl+C.
   try another if the bars look wrong. The recording is rebuilt straight away and edits
   to it are dropped. Tempo is written in quarter notes, as in Guitar Pro: 12/8 at a
   dotted quarter of 133 is marked 200.
+- **Tapping the bars.** If the bar lines are in the wrong places, play the recording (or its
+  tab) and press **B**, or click **Bar starts here**, on the first beat of each bar. Each tap
+  shows in green; when you pause, the bars are redrawn. Only the bar lines, and note lengths
+  split or joined at them, change: every note keeps its timing, string and fret, and your
+  corrections to notes are kept.
+  - You only need to tap the phrases you're sure of. The rest is filled in with bars of the
+    length you tapped (or the one set under Time), and bar lines are placed where your tapped
+    phrases come back. Taps needn't be exact: they go to the nearest eighth note.
+  - Where the time signature keeps changing, or the timing is very free, expect to tap more:
+    listen on, and tap a few bars wherever it goes wrong. Tapping a passage again replaces
+    the taps there. Lowering the BPM makes fast passages easier.
+  - While paused, **B** starts a bar at the cursor (click a note first), or takes that bar
+    start away again if you had tapped it. Green marks under the tab show the bars you tapped.
+  - **Undo taps** goes back a step; **Clear taps** goes back to the bars as transcribed. Taps
+    are saved in the project, and kept when you change Time.
+  - Bars can come out with odd lengths, such as 7/8, where the beat found doesn't follow the
+    playing closely, as the notes' timing isn't changed to fit.
 - **Notes probably not played** are left out: quiet notes heard alongside louder ones
   (overtones, an octave below, a string ringing in sympathy), ringing notes heard again,
   and notes found twice. This removes over half the wrong notes and about one real note
@@ -188,7 +205,8 @@ Both start the server (port 8787) and the web app. Stop them with Ctrl+C.
 
 ### Playing
 - The controls are ⏮ start, ⏪ back a bar, ⏯ play/pause, ⏩ forward a bar, ⏭ end.
-  Keyboard: **Space**, **← →**, **Home/End**.
+  Keyboard: **Space**, **← →**, **Home/End**; for recordings also **T** (tab or recording) and
+  **B** (a bar starts here).
 - **Click a bar** on the tab to play from its nearest note. The page scrolls to follow
   playback.
 - **BPM:** type a value and press Enter, or use ▲▼ or the arrow keys. Hold Shift to step

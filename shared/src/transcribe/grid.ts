@@ -95,10 +95,11 @@ export function beatPosition(grid: BeatGrid, t: number): number {
   return lo + (t - times[lo]) / (times[lo + 1] - times[lo]);
 }
 
-/** Quarter-note BPM of each bar, from its heard length. */
-export function barTempos(grid: BeatGrid): number[] {
-  const n = grid.beatsPerBar;
-  return Array.from({ length: grid.barCount }, (_, j) => (60 * n) / (grid.times[(j + 1) * n] - grid.times[j * n]));
+/** Time in seconds of position `pos` in beats: the reverse of beatPosition. */
+export function timeAtBeat(grid: BeatGrid, pos: number): number {
+  const { times } = grid;
+  const k = Math.max(0, Math.min(times.length - 2, Math.floor(pos)));
+  return pos === k ? times[k] : times[k] + (pos - k) * (times[k + 1] - times[k]);
 }
 
 /**

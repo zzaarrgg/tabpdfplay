@@ -483,6 +483,37 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
   and beats are extended at the heard spacing to cover all the notes. Positions are
   interpolated between heard beats, so rubato doesn't distort the notation. Chosen
   automatically, bars have 2–4 beats (longer ones come from unreliable bar starts).
+- **Bars from taps (`bars.ts`).** The user taps the first beat of bars they're sure of;
+  `barTaps` keeps the runs of taps in seconds. Notes are snapped to the timeline of ticks
+  before bar lines are placed, so moving the lines can't move a note. Lines go on eighth
+  notes, never inside a triplet, and bars can be any length: against the user's tab, bars of
+  the Forcione recording last about 8–13 eighths of the beat found, so whole beats only would
+  miss the taps.
+  - Each run of 4 or more taps is first shifted as a whole (−150 to +300 ms) onto note starts,
+    for reaction time and sound delay. Then a small Viterbi search picks the eighths meant.
+  - The usual bar length is the one that best explains the gaps between taps, allowing for
+    missed taps; a time signature asked for wins.
+  - The rest is a dynamic-programming search over eighths: the usual length is free, others
+    cost more the further off they are. Lines gain most where the chords around them are like
+    those around a tapped line (an alignment that allows missed and extra notes), and a
+    little on accents and bar starts heard. Places like the middle of a tapped bar lose, at
+    0.4 of that weight (at full weight, 52% of repeats were found instead of 68%).
+  - Edges of deleted stretches are fixed bar lines, so nothing beside them is lost.
+  - Measured on simulated performances of the user's two tabs of the piece (rubato, missed
+    and false notes, beats dropped), tapping a fifth of the bars. 12/8 throughout: 98–100% of
+    the untapped bars right (from 29–31%), but 42–55% with very free timing. The tab whose
+    metre changes: 54–93% of bars repeating a tapped one (from 17–28%; about 16–31% without
+    phrase matching), 20–54% of all untapped bars, as most of them never repeat. Weights
+    were chosen on other simulated performances of the same two tabs. Not confirmed on the
+    real recording: there are no reliable bar starts for it to compare with.
+  - Taps made while playing are applied on pausing: redrawing takes about 2 s, moves the
+    music on the page and restarts the synth.
+  - Rejected: re-tracking the beat from the taps, which would give more regular bars but
+    change note lengths; the user asked for the timing to be kept.
+  - **Corrected notes (`recut.ts`, `recutEdits` in `barEdits.ts`).** Recordings' ticks don't
+    depend on bar lines, so edited bars are laid on the timeline and cut again at the new
+    lines: notes held across are split and tied, tied ones joined. A bar that can't be cut (a
+    line inside a tuplet the user wrote, or more beats than fit) loses its edit, with a notice.
 - **Tempo marks:** the median tempo at bar 1; a new mark only where 4 bars agree within
   10% and differ from the current mark by 10% or more.
 - **Snapping (`arrange.ts`).** 24 ticks per quarter, so 32nds (3) and triplet eighths
@@ -563,6 +594,9 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
 - Arranging is tested on synthetic detections: steady and drifting tempo, pickups, 3/4,
   triplets, rests, ties across bar lines, chords, out-of-range notes, overtones, and 25
   random pieces that must all produce whole bars with one note per string.
+- Bars from taps: late, uneven and missed taps, odd bars, off-beat starts, triplets, deleted
+  stretches, a phrase coming back, and 40 random pieces with random taps, which must give
+  whole bars with every note where it was. Corrected notes are cut into new bars and back.
 - The service is tested with a stand-in helper script (caching, errors, missing `uv`).
 - The web side checks that arranged bars survive alphaTab, Guitar Pro export and
   re-import, and projects.

@@ -1,7 +1,7 @@
 import * as alphaTab from '@coderline/alphatab';
 import { describe, expect, it } from 'vitest';
 import { arrange, formatBeat, type Detection } from '@tabpdfplay/shared';
-import { addCut, barAnchor, isMediaFile, transcriptionToScore, type SavedTranscription } from './mediaFile';
+import { addTaps, removeTap, addCut, barAnchor, isMediaFile, transcriptionToScore, type SavedTranscription } from './mediaFile';
 import { readScoreFile, scoreToNotes } from './scoreFile';
 import { decodeProject, encodeProject } from '../state/project';
 import { STANDARD_TUNING } from '../model/tuning';
@@ -174,6 +174,42 @@ describe('audio and video sources', () => {
       // Titles on a deleted bar move to the bar after it.
       const cut = transcriptionToScore({ ...t, cuts: [[timing.bars[1][0], timing.bars[1][4]]], sections: [{ at: barAnchor(timing.bars[1]), title: 'A' }] }, 'x');
       expect(cut.marks).toEqual([{}, { section: 'A' }]);
+    });
+
+    it('puts bar lines where the user tapped, keeping deleted stretches and their edges', async () => {
+      const t = threeBars();
+      const plain = transcriptionToScore(t, 'x');
+      const beatOf = (b: number) => 0.5 + b * 0.6;
+      // Really 3 beats a bar.
+      const tapped: SavedTranscription = { ...t, barTaps: [[0, 3, 6, 9].map(beatOf)] };
+      const r = transcriptionToScore(tapped, 'x');
+      expect(r.timeSignature).toEqual([3, 4]);
+      expect(r.timing.bars.map((b) => b[0])).toEqual([0, 3, 6, 9].map((b) => expect.closeTo(beatOf(b), 2)));
+      expect(r.marks.every((m) => m.tapped)).toBe(true);
+      const strikes = (s: typeof r) => scoreToNotes(s.score, 0).bars.flatMap((b) => b.beats.flatMap((x) => x.notes.filter((n) => !n.tie).map((n) => `${n.string}:${n.fret}`)));
+      expect(strikes(r)).toEqual(strikes(plain));
+      // The second of the original bars deleted: what is left either side stays.
+      const cut = transcriptionToScore({ ...tapped, cuts: [[beatOf(4), beatOf(8)]] }, 'x');
+      expect(cut.timing.bars.map((b) => [b[0], b.at(-1)])).toEqual(
+        [[0, 3], [3, 4], [8, 9], [9, 12]].map(([a, b]) => [expect.closeTo(beatOf(a), 2), expect.closeTo(beatOf(b), 2)]),
+      );
+      const audio = new File([new Uint8Array([1])], 'take.m4a', { type: 'audio/mp4' });
+      const save = async (barTaps: unknown) =>
+        decodeProject(await encodeProject({ files: [audio], transcriptions: [{ ...t, barTaps: barTaps as number[][] }], results: [], edits: {} })).transcriptions?.[0]?.barTaps;
+      expect(await save([[1, 2], [5]])).toEqual([[1, 2], [5]]);
+      expect(await save([[1, 'x'], [], [3]])).toEqual([[3]]);
+    });
+
+    it('replaces taps tapped again, and takes single ones away', () => {
+      const bars = Array.from({ length: 10 }, (_, j) => [0, 1, 2, 3, 4].map((k) => j * 2 + k / 2));
+      const runs = addTaps(undefined, [2, 4, 6, 8, 10], bars);
+      expect(runs).toEqual([[2, 4, 6, 8, 10]]);
+      // Tapped again from 4.5 to 6.5: the old taps there go, those either side stay.
+      expect(addTaps(runs, [4.5, 6.5], bars)).toEqual([[2], [4.5, 6.5], [8, 10]]);
+      expect(addTaps(runs, [14], bars)).toEqual([[2, 4, 6, 8, 10], [14]]);
+      expect(removeTap(runs, 6.1, bars)).toEqual([[2, 4], [8, 10]]);
+      expect(removeTap(runs, 15, bars)).toEqual(runs);
+      expect(removeTap([[3]], 3, bars)).toEqual([]);
     });
 
     it('keeps them in projects', async () => {

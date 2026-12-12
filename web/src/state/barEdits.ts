@@ -6,7 +6,7 @@
  * index in that file as first read (images, PDFs, Guitar Pro / MusicXML) or "t" and the
  * time it starts in the recording (audio / video, whose bars are re-counted).
  */
-import type { Bar, ParsedSystem } from '@tabpdfplay/shared';
+import { beatLength, recutBar, type Bar, type ParsedSystem, type PlacedBar } from '@tabpdfplay/shared';
 import type { SystemRef } from '../ingest/analyse';
 import { moveBeats } from '../editor/edits';
 
@@ -99,4 +99,62 @@ export function carryEdits(
     }
   }
   return { edits: out, dropped };
+}
+
+/** A recording's bars as drawn, with their IDs and places on its timeline (ticks). */
+export type DrawnBar = PlacedBar & { id: string };
+
+/**
+ * Edits after a recording's bar lines moved. Bars still where they were keep their edits as
+ * carryEdits does; where an edited bar was divided up differently, its edited notes are
+ * written into the new bars. Bars that can't be (a bar line now inside a tuplet, or more
+ * beats than fit the bar) lose their edits: `dropped` counts them. `beat`: ticks per beat.
+ */
+export function recutEdits(
+  edits: BarEdits,
+  source: number,
+  before: DrawnBar[],
+  after: DrawnBar[],
+  beat: number,
+): { edits: BarEdits; dropped: number } {
+  const known = new Set(before.map((b) => b.id));
+  const out: BarEdits = {};
+  for (const [id, bar] of Object.entries(edits)) {
+    // Other sources' edits, and those of deleted bars (for if they are restored).
+    if (sourceOfBarId(id) !== source || !known.has(id)) out[id] = bar;
+  }
+  const edited = before.map((b) => ({ ...b, bar: edits[b.id] ?? b.bar }));
+  const lost = new Set<string>();
+  for (const now of after) {
+    const was = before.findIndex((b) => b.start === now.start && b.end === now.end);
+    if (was >= 0) {
+      if (edits[before[was].id]) out[now.id] = moveBeats(edited[was].bar, before[was].bar, now.bar);
+      continue;
+    }
+    const touched = before.filter((b) => edits[b.id] && b.end > now.start && b.start < now.end);
+    if (!touched.length) continue;
+    const beats = recutBar(edited, now.start, now.end, beat);
+    if (!beats) {
+      for (const b of touched) lost.add(b.id);
+      continue;
+    }
+    // Nothing to keep if the edits were all in the part of the bars now elsewhere.
+    if (JSON.stringify(beats) === JSON.stringify(recutBar(before, now.start, now.end, beat))) continue;
+    out[now.id] = { ...now.bar, beats: beats.map((b, i) => ({ ...b, x: xAt(now.bar, startOf(beats, i)) })) };
+  }
+  return { edits: out, dropped: lost.size };
+}
+
+/** When beat i starts, in whole notes from the start of the bar. */
+const startOf = (beats: Bar['beats'], i: number) => beats.slice(0, i).reduce((t, b) => t + beatLength(b), 0);
+
+/** Where a time (whole notes into the bar) falls across a bar as drawn. */
+function xAt(drawn: Bar, time: number): number {
+  let t = 0;
+  for (const [i, b] of drawn.beats.entries()) {
+    const len = beatLength(b);
+    if (time < t + len - 1e-6) return b.x + (Math.max(0, time - t) / len) * ((drawn.beats[i + 1]?.x ?? 1) - b.x);
+    t += len;
+  }
+  return 1;
 }
