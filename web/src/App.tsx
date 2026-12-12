@@ -222,7 +222,6 @@ export default function App() {
     const sysData = doc.editedSystem(system.index);
     const bar = sysData.bars[localBar];
     if (!bar) return null;
-    const original = doc.parsedSystem(system.index).bars[localBar];
     const beat = selection.beat !== null && selection.beat < bar.beats.length ? selection.beat : bar.beats.length ? 0 : null;
     return {
       scoreBar,
@@ -230,7 +229,7 @@ export default function App() {
       localBar,
       bar,
       beat,
-      canRevert: JSON.stringify(bar) !== JSON.stringify(original),
+      canRevert: !!scoreBar.id && !!doc.edits[scoreBar.id],
     };
   }, [editMode, selection, score, systems, doc]);
 
@@ -242,7 +241,7 @@ export default function App() {
     const here: [number, number] = [line, sel.localBar];
     const apply = (scope: JoinScope) => {
       const r = joinRepeats(lines, doc.tuning, scope);
-      for (const li of r.changed) doc.edit(systems[li].index, () => r.lines[li]);
+      doc.editLines([...r.changed].map((li) => [systems[li].index, () => r.lines[li]]));
       return r;
     };
     const placeOf = (barIndex: number): [number, number] => {
@@ -353,6 +352,14 @@ export default function App() {
       window.alert(`The project wasn't saved: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
+
+  // Edits to a recording or score file redraw it, which can move the bar being edited.
+  useEffect(() => {
+    const el = editMode ? scrollerRef.current?.querySelector('.selected-beat') : null;
+    const view = scrollerRef.current?.getBoundingClientRect();
+    const at = el?.getBoundingClientRect();
+    if (el && view && at && (at.bottom < view.top || at.top > view.bottom)) el.scrollIntoView({ block: 'center' });
+  }, [systems]);
 
   const barCount = systems.reduce((n, s) => n + s.bars.length, 0);
   const done = parse.filter((p) => p.status === 'done').length;
@@ -607,7 +614,8 @@ export default function App() {
                 systems={perPage[i].systems}
                 bars={perPage[i].bars}
                 showLayout={showLayout}
-                showNotes={showNotes || editMode}
+                showNotes={showNotes}
+                showEdited={editMode}
                 onBarClick={clickable ? onBarClick : undefined}
                 clickTitle={editMode ? 'Edit this beat' : 'Play from here'}
                 selected={sel && sel.scoreBar.page === p.index ? { bar: selection!.bar, beat: sel.beat } : undefined}

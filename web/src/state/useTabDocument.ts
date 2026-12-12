@@ -8,9 +8,13 @@
  * ones already loaded. Edits are kept per bar under a lasting ID (barEdits.ts), so they
  * stay with their bar when recordings and score files are redrawn (bars deleted, section
  * titles, page breaks).
+ *
+ * Recordings and score files are drawn with the user's edits, again after each edit
+ * (withEdits). `parse` always has their bars as read, without edits, to undo and compare.
  */
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { LOW_CONFIDENCE, type ParseResponse, type ParsedSystem } from '@tabpdfplay/shared';
+import type * as alphaTab from '@coderline/alphatab';
+import { LOW_CONFIDENCE, type Bar, type ParseResponse, type ParsedSystem } from '@tabpdfplay/shared';
 import { isPdfFile, loadFile, type Page } from '../ingest/loadFile';
 import { pdfTrackList, pdfTrackSystems, readPdfTracks, trackPages } from '../ingest/pdfText';
 import { analysePages, type SystemRef } from '../ingest/analyse';
@@ -19,8 +23,8 @@ import { assembleScore } from '../model/score';
 import { STANDARD_TUNING, type Tuning } from '../model/tuning';
 import { emptySystem } from '../editor/edits';
 import { decodeProject, encodeProject, isProjectFileName, matchResults, type ProjectState, type Reviewed } from './project';
-import { isScoreFile, listTracks, readScoreFile, renderScoreFile, type TrackInfo } from '../ingest/scoreFile';
-import { applyBarChanges, sectionText, type BarChanges } from '../ingest/barChanges';
+import { drawScore, isScoreFile, listTracks, loadMusicFont, readScoreFile, scoreToNotes, tabStaff, type Drawable, type Drawing, type TrackInfo } from '../ingest/scoreFile';
+import { applyBarChanges, applyBarEdits, sectionText, type BarChanges } from '../ingest/barChanges';
 import {
   addCut,
   addBarStart,
@@ -59,6 +63,8 @@ export interface Source {
   timing?: RecordingTiming;
   /** For recordings and score files: section title and page break of each bar drawn. */
   marks?: BarMark[];
+  /** For recordings and score files: what its pages are drawn from, again after each edit. */
+  drawable?: Drawable;
 }
 
 /** Asks the user which track of a score file to use; null cancels adding the file. */
@@ -79,6 +85,9 @@ interface Loaded {
   timeSignature?: [number, number];
   timing?: RecordingTiming;
   marks?: BarMark[];
+  drawable?: Drawable;
+  /** Recordings and score files: the edited bars, placed as drawn. */
+  edits?: BarEdits;
   file?: File;
   warnings: string[];
 }
@@ -130,6 +139,8 @@ async function loadSource(
     barChanges?: BarChanges;
     tuning: Tuning;
     onProgress?: (msg: string) => void;
+    /** The user's edits to draw, given the bars as read. */
+    editsFor?: (from: Drawable, timing?: RecordingTiming) => BarEdits;
   },
 ): Promise<Loaded | null> {
   if (isMediaFile(file) && !isScoreFile(file.name)) {
@@ -143,21 +154,22 @@ async function loadSource(
       keep = heard.audio;
     }
     const title = file.name.replace(/\.[^.]+$/, '');
-    const { score, warnings, timeSignature, timing, marks } = transcriptionToScore(transcription, title);
+    const { score, scoreWith, warnings, timeSignature, timing, marks } = transcriptionToScore(transcription, title);
     const pageBreaks = new Set(marks.flatMap((m, i) => (m.pageBreak ? [i] : [])));
     // A recording's bars are known by when they start, as re-counting renumbers them.
-    const id = (k: number) => barId(start.source, `t${timing.bars[k][0].toFixed(3)}`);
-    const r = await renderScoreFile(score, 0, start, musicFont.family, pageBreaks, id);
+    const ids = timing.bars.map((b) => barId(start.source, `t${b[0].toFixed(3)}`));
+    const read = scoreToNotes(score, 0);
+    const drawable: Drawable = { read: read.bars, ids, track: 0, pageBreaks, tuning: read.tuning, scoreWith };
+    await loadMusicFont(musicFont.family);
     return {
-      pages: r.pages,
-      systems: r.systems,
-      parsed: r.parsed,
+      ...drawScore(drawable, saved.editsFor?.(drawable, timing) ?? {}, start, musicFont.family),
+      drawable,
       transcription,
       timeSignature,
       timing,
       marks,
       file: keep,
-      warnings: [...warnings, ...r.warnings].map((w) => `${file.name}: ${w}`),
+      warnings: [...warnings, ...read.warnings].map((w) => `${file.name}: ${w}`),
     };
   }
 
@@ -171,7 +183,8 @@ async function loadSource(
     return { pages, systems, warnings: systems.length ? [] : [`No tab staves found in ${file.name}.`] };
   }
 
-  const original = readScoreFile(new Uint8Array(await file.arrayBuffer()));
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const original = readScoreFile(bytes);
   const tracks = listTracks(original);
   const playable = tracks.filter((t) => t.playable);
   if (!playable.length) throw new Error(`${file.name} has no 6-string guitar track.`);
@@ -186,19 +199,30 @@ async function loadSource(
     }
   }
   const { score, kept, pageBreaks } = applyBarChanges(original, saved.barChanges);
-  const r = await renderScoreFile(score, track, start, musicFont.family, pageBreaks, (k) => barId(start.source, kept[k]));
+  const read = scoreToNotes(score, track);
+  const staffOf = (s: alphaTab.model.Score) => tabStaff(s.tracks[track]);
+  const drawable: Drawable = {
+    read: read.bars,
+    ids: kept.map((k) => barId(start.source, k)),
+    track,
+    pageBreaks,
+    tuning: read.tuning,
+    // Changing a score is for good, so each time starts from the file.
+    scoreWith: (edits) =>
+      edits.some(Boolean) ? applyBarEdits(applyBarChanges(readScoreFile(bytes), saved.barChanges).score, staffOf, read.bars, edits) : score,
+  };
+  await loadMusicFont(musicFont.family);
   const marks = score.masterBars.map((mb, k): BarMark => {
     const section = sectionText(mb);
     return { ...(section && { section }), ...(pageBreaks.has(k) && { pageBreak: true }) };
   });
   return {
-    pages: r.pages,
-    systems: r.systems,
-    parsed: r.parsed,
-    tuning: r.tuning,
+    ...drawScore(drawable, saved.editsFor?.(drawable) ?? {}, start, musicFont.family),
+    drawable,
+    tuning: read.tuning,
     track,
     marks,
-    warnings: r.warnings.map((w) => `${file.name}: ${w}`),
+    warnings: read.warnings.map((w) => `${file.name}: ${w}`),
   };
 }
 
@@ -252,9 +276,9 @@ function initialStates(loaded: Loaded): ParseState[] {
   });
 }
 
-/** A recording's bars as drawn, with their places on its timeline. */
-function drawnBars(systems: SystemRef[], read: (sys: SystemRef, k: number) => ParsedSystem | undefined, timing: RecordingTiming): DrawnBar[] {
-  return [...barsById(systems, read)].flatMap(([id, bar], i) => {
+/** A recording's bars, with their places on its timeline. */
+function drawnBars(bars: Map<string, Bar>, timing: RecordingTiming): DrawnBar[] {
+  return [...bars].flatMap(([id, bar], i) => {
     const at = timing.ticks[i];
     return at ? [{ id, bar, start: at[0], end: at[1] }] : [];
   });
@@ -279,6 +303,63 @@ function locateBar(d: DocData, index: number): { sys: SystemRef; i: number; id: 
 function readLine(d: Pick<DocData, 'parse' | 'systems'>, index: number): ParsedSystem {
   const p = d.parse[index];
   return p?.status === 'done' ? p.result.system : emptySystem(d.systems[index]?.bars.length ?? 0);
+}
+
+/**
+ * The document with the pages and lines of source `si` replaced, and those of the sources
+ * after it renumbered to follow on.
+ */
+function replaceLines(d: DocData, si: number, now: { pages: Page[]; systems: SystemRef[]; parse: ParseState[] }): DocData {
+  const src = d.sources[si];
+  const endPage = src.firstPage + src.pageCount;
+  const before = d.systems.filter((s) => s.page < src.firstPage);
+  const after = d.systems.filter((s) => s.page >= endPage);
+  const own = linesOf(d, src);
+  const pageShift = now.pages.length - src.pageCount;
+  const lineShift = now.systems.length - own.length;
+  const barShift = barTotal(now.systems) - barTotal(own);
+  const still = !pageShift && !lineShift && !barShift;
+  return {
+    ...d,
+    pages: [...d.pages.slice(0, src.firstPage), ...now.pages, ...d.pages.slice(endPage).map((p) => (still ? p : { ...p, index: p.index + pageShift }))],
+    systems: [
+      ...before,
+      ...now.systems,
+      ...after.map((s) => (still ? s : { ...s, page: s.page + pageShift, index: s.index + lineShift, firstBar: s.firstBar + barShift })),
+    ],
+    parse: [...before.map((s) => d.parse[s.index]), ...now.parse, ...after.map((s) => d.parse[s.index])],
+    sources: d.sources.map((s, i) =>
+      i === si ? { ...s, pageCount: now.pages.length } : i > si ? { ...s, firstPage: s.firstPage + pageShift } : s,
+    ),
+  };
+}
+
+/** The document with `edits`, and the recordings and score files whose bars they change (or
+ *  all of them) drawn again with them. */
+function withEdits(d: DocData, edits: BarEdits, all = false): DocData {
+  let next: DocData = { ...d, edits };
+  d.sources.forEach((src, si) => {
+    const from = src.drawable;
+    if (!from || (!all && from.ids.every((id) => edits[id] === d.edits[id]))) return;
+    const was = next.sources[si];
+    const own = linesOf(next, was);
+    const start = { page: was.firstPage, system: own[0]?.index ?? 0, bar: own[0]?.firstBar ?? 0 };
+    const before = next.pages.slice(was.firstPage, was.firstPage + was.pageCount);
+    let r: Drawing;
+    try {
+      r = drawScore(from, edits, start, musicFont.family, before);
+    } catch (e) {
+      // Never lose an edit because it couldn't be drawn.
+      console.error('Drawing the edited tab failed', e);
+      return;
+    }
+    // Same kind of result as before, with the beats placed as now drawn.
+    const shell = own.map((s) => next.parse[s.index]).find((p) => p?.status === 'done');
+    const parse = r.parsed.map((system): ParseState => (shell?.status === 'done' ? { ...shell, result: { ...shell.result, system } } : { status: 'pending' }));
+    next = replaceLines(next, si, { ...r, parse });
+    next.edits = { ...next.edits, ...r.edits };
+  });
+  return next;
 }
 
 /** A source drawn from what's known (recording or score file) can have bars changed. */
@@ -357,6 +438,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
                   timeSignature: loaded.timeSignature,
                   timing: loaded.timing,
                   marks: loaded.marks,
+                  drawable: loaded.drawable,
                 },
               ],
               pages: [...cur.pages, ...loaded.pages],
@@ -393,6 +475,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
             generation: ref.current.generation + 1,
           };
           const fresh: ParseState[] = [];
+          const placed: BarEdits = {};
           for (const [i, f] of project.files.entries()) {
             const start = { source: i, page: next.pages.length, system: next.systems.length, bar: barTotal(next.systems) };
             const barChanges = project.barChanges?.[i];
@@ -404,6 +487,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
               barChanges,
               tuning: next.tuning,
               onProgress: setProgress,
+              editsFor: () => project.edits,
             }).finally(() => setProgress(undefined));
             if (!loaded) throw new Error('Opening the project was cancelled.');
             next.sources.push({
@@ -417,7 +501,9 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
               timeSignature: loaded.timeSignature,
               timing: loaded.timing,
               marks: loaded.marks,
+              drawable: loaded.drawable,
             });
+            Object.assign(placed, loaded.edits);
             next.pages.push(...loaded.pages);
             next.systems.push(...loaded.systems);
             fresh.push(...initialStates(loaded));
@@ -436,7 +522,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
           });
           // Edits are kept by bar, so they don't depend on lines matching. Older projects kept
           // whole edited lines, which are compared with what was read then.
-          next.edits = project.edits;
+          next.edits = { ...project.edits, ...placed };
           next.reviewed = project.reviewed;
           if (project.lineEdits) {
             const lines: Record<number, ParsedSystem> = {};
@@ -448,7 +534,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
             const lost = Object.keys(project.lineEdits).length - Object.keys(lines).length;
             if (lost) setNotice(`Edits to ${lost} line${lost === 1 ? '' : 's'} could not be restored, as the lines changed.`);
           }
-          update(() => next);
+          update(() => (project.lineEdits ? withEdits(next, next.edits, true) : next));
           return { bpm: project.bpm, program: project.program };
         } catch (e) {
           setError(e instanceof Error ? e.message : String(e));
@@ -500,7 +586,13 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
         d.pages,
         todo,
         (i, state) =>
-          update((cur) => (cur.generation !== gen ? cur : { ...cur, parse: cur.parse.map((p, j) => (j === i ? state : p)) })),
+          update((cur) => {
+            if (cur.generation !== gen) return cur;
+            // Redrawing a recording may have renumbered the lines since: go by the first bar's ID.
+            const id = d.systems[i].barIds?.[0];
+            const at = id === undefined ? i : cur.systems.findIndex((s) => s.barIds?.[0] === id);
+            return { ...cur, parse: cur.parse.map((p, j) => (j === at ? state : p)) };
+          }),
         ctrl.signal,
       );
     },
@@ -520,18 +612,24 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
     [data],
   );
 
-  /** Change a line; bars that then differ from how they were read are kept as edits. */
-  const edit = useCallback(
-    (index: number, fn: (sys: ParsedSystem) => ParsedSystem) =>
+  /** Change lines; bars that then differ from how they were read are kept as edits. Lines of
+   *  recordings and score files are drawn again, which can move bars to other lines, so
+   *  changes to several lines have to be made together. */
+  const editLines = useCallback(
+    (changes: [index: number, fn: (sys: ParsedSystem) => ParsedSystem][]) =>
       update((d) => {
-        const sys = d.systems[index];
-        if (!sys) return d;
-        const read = readLine(d, index);
-        const current = applyEdits(sys, read, d.edits) ?? read;
-        return { ...d, edits: recordEdits(sys, read, fn(current), d.edits) };
+        let edits = d.edits;
+        for (const [index, fn] of changes) {
+          const sys = d.systems[index];
+          if (!sys) continue;
+          const read = readLine(d, index);
+          edits = recordEdits(sys, read, fn(applyEdits(sys, read, edits) ?? read), edits);
+        }
+        return withEdits(d, edits);
       }),
     [update],
   );
+  const edit = useCallback((index: number, fn: (sys: ParsedSystem) => ParsedSystem) => editLines([[index, fn]]), [editLines]);
 
   /** Undo edits to one bar of a line. */
   const revertBar = useCallback(
@@ -541,7 +639,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
         const id = sys && barIdAt(sys, localBar);
         if (!id || !d.edits[id]) return d;
         const { [id]: _, ...edits } = d.edits;
-        return { ...d, edits };
+        return withEdits(d, edits);
       }),
     [update],
   );
@@ -584,17 +682,22 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
             if (which.has(src.file) && isDrawn(src)) {
               setProgress(`Redrawing ${src.file.name}…`);
               const transcription = src.transcription && { ...src.transcription, tuning: d.tuning };
-              const loaded = await loadSource(src.file, start, undefined, { track: src.track, transcription, barChanges: src.barChanges, tuning: d.tuning });
+              const was = barsById(old, (sys) => readLine(d, sys.index));
+              // Edits go with their bars before those are drawn.
+              const editsFor = (from: Drawable, timing?: RecordingTiming) => {
+                const now = new Map(from.ids.map((id, k) => [id, from.read[k]]));
+                const carried =
+                  src.timing && timing && !drop.has(src.file)
+                    ? recutEdits(next.edits, si, drawnBars(was, src.timing), drawnBars(now, timing), timing.beat)
+                    : carryEdits(next.edits, si, was, now, drop.has(src.file));
+                next.edits = carried.edits;
+                droppedEdits += carried.dropped;
+                return carried.edits;
+              };
+              const loaded = await loadSource(src.file, start, undefined, { track: src.track, transcription, barChanges: src.barChanges, tuning: d.tuning, editsFor });
               if (!loaded) continue;
+              next.edits = { ...next.edits, ...loaded.edits };
               const parse = initialStates(loaded);
-              const was = (sys: SystemRef) => readLine(d, sys.index);
-              const now = (_: SystemRef, k: number) => loaded.parsed?.[k];
-              const carried =
-                src.timing && loaded.timing && !drop.has(src.file)
-                  ? recutEdits(next.edits, si, drawnBars(old, was, src.timing), drawnBars(loaded.systems, now, loaded.timing), loaded.timing.beat)
-                  : carryEdits(next.edits, si, barsById(old, was), barsById(loaded.systems, now), drop.has(src.file));
-              next.edits = carried.edits;
-              droppedEdits += carried.dropped;
               notes.push(...loaded.warnings);
               next.sources.push({
                 ...src,
@@ -602,6 +705,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
                 timeSignature: loaded.timeSignature,
                 timing: loaded.timing,
                 marks: loaded.marks,
+                drawable: loaded.drawable,
                 firstPage: start.page,
                 pageCount: loaded.pages.length,
               });
@@ -634,14 +738,14 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
         update((cur) => {
           // Keep edits made while this ran.
           const edits = { ...next.edits };
+          const late = cur.edits !== d.edits;
           for (const id of new Set([...Object.keys(cur.edits), ...Object.keys(d.edits)])) {
             if (cur.edits[id] === d.edits[id]) continue;
             if (cur.edits[id]) edits[id] = cur.edits[id];
             else delete edits[id];
           }
-          return {
+          const now: DocData = {
             ...next,
-            edits,
             reviewed: cur.reviewed,
             tuning: cur.tuning,
             // Keep anything about a source changed while this ran (that queued another redraw).
@@ -652,6 +756,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
               return { ...src, transcription, barChanges: asked.barChanges };
             }),
           };
+          return late ? withEdits(now, edits) : now;
         });
       });
     },
@@ -1019,6 +1124,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
     clear,
     readNotes,
     edit,
+    editLines,
     revertBar,
     acceptBars,
     checkBars,

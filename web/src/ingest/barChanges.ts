@@ -9,6 +9,9 @@
  * (alphaTab has no way to remove a bar in place.)
  */
 import * as alphaTab from '@coderline/alphatab';
+import type { Bar, Note } from '@tabpdfplay/shared';
+import { carryTimes } from '../model/score';
+import { fillVoice } from '../playback/toAlphaTab';
 
 const { model } = alphaTab;
 
@@ -98,6 +101,65 @@ export function applyBarChanges(score: alphaTab.model.Score, changes: BarChanges
     t.lineBreaks = lineBreaks[i].size ? lineBreaks[i] : undefined;
   });
   return { score: out, kept, pageBreaks };
+}
+
+/**
+ * Write the user's edited bars into `score` (which is changed: pass a fresh copy), so it can
+ * be drawn with them. `staffOf` finds the staff the tab is read from, `read` is its bars as
+ * read and `edits` the edited ones (by index; others undefined). Bars not edited keep all the
+ * file has, also what our own bars leave out, except ties from notes that are gone.
+ */
+export function applyBarEdits(
+  score: alphaTab.model.Score,
+  staffOf: (score: alphaTab.model.Score) => alphaTab.model.Staff,
+  read: Bar[],
+  edits: (Bar | undefined)[],
+  settings = new alphaTab.Settings(),
+): alphaTab.model.Score {
+  if (!edits.some(Boolean)) return score;
+  const bars = read.map((b, i) => edits[i] ?? b);
+  const before = carryTimes(read);
+  const now = carryTimes(bars);
+  const staff = staffOf(score);
+  score.masterBars.forEach((mb, i) => {
+    if (now[i].join() !== before[i].join()) {
+      [mb.timeSignatureNumerator, mb.timeSignatureDenominator] = now[i];
+      mb.timeSignatureCommon = false;
+    }
+    const { tempo } = bars[i];
+    if (tempo !== read[i].tempo) {
+      mb.tempoAutomations = tempo ? [model.Automation.buildTempoAutomation(false, 0, tempo, 2)] : [];
+    }
+  });
+
+  const lastOnString = new Map<number, Note>();
+  bars.forEach((bar, i) => {
+    const voice = staff.bars[i].voices[0];
+    if (edits[i]) {
+      voice.beats = [];
+      fillVoice(voice, bar, now[i], lastOnString);
+      return;
+    }
+    const tied = edits[i - 1] ? new Map(lastOnString) : null;
+    for (const b of bar.beats) for (const n of b.notes) lastOnString.set(n.string, n);
+    if (!tied) return;
+    // Notes held over from the edited bar, if what they were held from has changed: struck.
+    const seen = new Set<number>();
+    for (const beat of voice.beats) {
+      for (const n of beat.notes) {
+        const string = 7 - n.string;
+        const from = tied.get(string);
+        if (n.isTieDestination && !seen.has(string) && (!from || from.dead || from.fret !== n.fret)) n.isTieDestination = false;
+        seen.add(string);
+      }
+    }
+  });
+
+  const json = alphaTab.model.JsonConverter.scoreToJsObject(score)!;
+  unlinkMissingNotes(json);
+  const out = alphaTab.model.JsonConverter.jsObjectToScore(json, settings);
+  out.tracks.forEach((t, i) => (t.lineBreaks = score.tracks[i].lineBreaks));
+  return out;
 }
 
 /** Keys by which a note in alphaTab's JSON points at another (ties, slurs, slides, hammer-ons). */

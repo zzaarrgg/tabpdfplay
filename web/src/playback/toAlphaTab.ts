@@ -12,7 +12,7 @@
  *   that then sounds instead, so the tied note and everything tied after it go silent.
  */
 import * as alphaTab from '@coderline/alphatab';
-import type { Note as OurNote } from '@tabpdfplay/shared';
+import type { Bar as OurBar, Note as OurNote } from '@tabpdfplay/shared';
 import type { Score as OurScore } from '../model/score';
 import { STANDARD_TUNING } from '../model/tuning';
 
@@ -78,36 +78,41 @@ export function toAlphaTab(score: OurScore, opts: BuildOptions = {}): alphaTab.m
     const voice = new model.Voice();
     bar.addVoice(voice);
 
-    if (!sb.bar || sb.bar.beats.length === 0) {
-      lastOnString = new Map();
-      // Not parsed: one rest per beat of the time signature.
-      for (let k = 0; k < sb.timeSignature[0]; k++) {
-        const rest = new model.Beat();
-        rest.duration = sb.timeSignature[1] as alphaTab.model.Duration;
-        voice.addBeat(rest);
-      }
-      return;
-    }
-
-    for (const b of sb.bar.beats) {
-      const beat = new model.Beat();
-      beat.duration = b.duration as alphaTab.model.Duration;
-      beat.dots = b.dots;
-      if (b.grace) beat.graceType = model.GraceType.BeforeBeat;
-      if (b.tuplet) {
-        beat.tupletNumerator = b.tuplet.n;
-        beat.tupletDenominator = b.tuplet.inSpaceOf;
-      }
-      if (!b.rest) {
-        for (const n of b.notes) beat.addNote(toNote(n, tiesTo(lastOnString.get(n.string), n), b.letRing, b.palmMute));
-        for (const n of b.notes) lastOnString.set(n.string, n);
-      }
-      voice.addBeat(beat);
-    }
+    if (!sb.bar?.beats.length) lastOnString = new Map();
+    fillVoice(voice, sb.bar, sb.timeSignature, lastOnString);
   });
 
   at.finish(settings);
   return at;
+}
+
+/** Write our bar's beats into an empty voice (a bar not parsed: one rest per beat of the
+ *  time signature). `lastOnString` is the last note before it on each string, and is
+ *  brought up to the end of the bar. */
+export function fillVoice(voice: alphaTab.model.Voice, bar: OurBar | null, timeSignature: [number, number], lastOnString: Map<number, OurNote>): void {
+  if (!bar?.beats.length) {
+    for (let k = 0; k < timeSignature[0]; k++) {
+      const rest = new model.Beat();
+      rest.duration = timeSignature[1] as alphaTab.model.Duration;
+      voice.addBeat(rest);
+    }
+    return;
+  }
+  for (const b of bar.beats) {
+    const beat = new model.Beat();
+    beat.duration = b.duration as alphaTab.model.Duration;
+    beat.dots = b.dots;
+    if (b.grace) beat.graceType = model.GraceType.BeforeBeat;
+    if (b.tuplet) {
+      beat.tupletNumerator = b.tuplet.n;
+      beat.tupletDenominator = b.tuplet.inSpaceOf;
+    }
+    if (!b.rest) {
+      for (const n of b.notes) beat.addNote(toNote(n, tiesTo(lastOnString.get(n.string), n), b.letRing, b.palmMute));
+      for (const n of b.notes) lastOnString.set(n.string, n);
+    }
+    voice.addBeat(beat);
+  }
 }
 
 /** Whether `note` really continues `prev`, the note before it on the same string: it is

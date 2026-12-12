@@ -271,29 +271,58 @@ export function beatPositions(bounds: alphaTab.rendering.BoundsLookup): (beat: a
   };
 }
 
-export interface RenderedScore {
+/** What a recording or score file is drawn from: its bars as read, and how to write them
+ *  (with the user's edits in place of some) as a score. Drawing again after an edit needs
+ *  only this, not reading the file or working out the bars again. */
+export interface Drawable {
+  /** Bars as read, without edits. Beat positions are only known once drawn. */
+  read: Bar[];
+  /** Lasting ID of each bar (state/barEdits.ts). */
+  ids: string[];
+  track: number;
+  /** Bars that start a new page. */
+  pageBreaks: ReadonlySet<number>;
+  tuning: number[];
+  /** A score to draw, with `edits` (by bar index) instead of the bars read. */
+  scoreWith(edits: (Bar | undefined)[]): alphaTab.model.Score;
+}
+
+export interface Drawing {
   pages: Page[];
   systems: SystemRef[];
+  /** Each line's bars as read, placed where they are drawn. */
   parsed: ParsedSystem[];
-  tuning: number[];
-  warnings: string[];
+  /** The edited bars, by ID, placed where they are drawn. */
+  edits: Record<string, Bar>;
+}
+
+/** The music font has to be loaded before drawing. */
+export async function loadMusicFont(musicFont: string): Promise<void> {
+  await document.fonts.load(`32px "${musicFont}"`).catch(() => undefined);
+}
+
+/** `bar` with its beats where `drawn`'s are, if it has as many. */
+export function placeBeats(bar: Bar, drawn: Bar | undefined): Bar {
+  if (!drawn || drawn.beats.length !== bar.beats.length) return bar;
+  return { ...bar, beats: bar.beats.map((b, i) => ({ ...b, x: drawn.beats[i].x })) };
 }
 
 /**
- * Draw track `trackIndex` as tab into page canvases (browser only) and build the pages,
- * lines and notes for it. Numbering continues from `start`. Lines starting with one of
- * the `pageBreaks` master bars start a new page (alphaTab must also break the line there).
+ * Draw a recording or score file as tab into page canvases (browser only), with the user's
+ * `edits` (by bar ID), and build the pages and lines for it. Numbering continues from
+ * `start`. Lines starting with one of the `pageBreaks` bars start a new page (alphaTab must
+ * also break the line there). Pages that come out the same as one of `before` keep its
+ * canvas, so that an edit repaints only what it changes.
  */
-export async function renderScoreFile(
-  score: alphaTab.model.Score,
-  trackIndex: number,
+export function drawScore(
+  from: Drawable,
+  edits: Record<string, Bar>,
   start: { page: number; system: number; bar: number },
   musicFont: string,
-  pageBreaks?: ReadonlySet<number>,
-  /** Lasting ID of each master bar drawn (state/barEdits.ts). */
-  barId: (masterBar: number) => string = (i) => `0:${i}`,
-): Promise<RenderedScore> {
-  await document.fonts.load(`32px "${musicFont}"`).catch(() => undefined);
+  before: Page[] = [],
+): Drawing {
+  const edited = from.ids.map((id): Bar | undefined => edits[id]);
+  const score = from.scoreWith(edited);
 
   const settings = renderSettings('html5', musicFont);
   const renderer = new alphaTab.rendering.ScoreRenderer(settings);
@@ -306,14 +335,19 @@ export async function renderScoreFile(
   });
   let failure: Error | null = null;
   renderer.error.on((e) => (failure = e));
-  renderer.renderScore(score, [trackIndex]);
+  renderer.renderScore(score, [from.track]);
   if (failure) throw failure;
   const bounds = renderer.boundsLookup;
   if (!bounds) throw new Error('The score could not be laid out.');
 
-  const layout = planLayout(bounds, partials, LAYOUT_WIDTH, MAX_PAGE_HEIGHT, pageBreaks);
+  const layout = planLayout(bounds, partials, LAYOUT_WIDTH, MAX_PAGE_HEIGHT, from.pageBreaks);
   const K = PIXEL_SCALE;
+  const drawn = scoreToNotes(score, from.track, beatPositions(bounds)).bars;
+  const same = new Map(before.map((p) => [p.content, p.canvas]));
   const pages: Page[] = layout.pages.map((plan, k) => {
+    const content = pageContent(layout, k, drawn, edited);
+    const kept = same.get(content);
+    if (kept) return { index: start.page + k, canvas: kept, content };
     const canvas = document.createElement('canvas');
     canvas.width = Math.ceil(LAYOUT_WIDTH * K);
     canvas.height = Math.ceil(plan.height * K);
@@ -325,21 +359,36 @@ export async function renderScoreFile(
       const p = partials[i];
       if (src instanceof HTMLCanvasElement) ctx.drawImage(src, 0, (p.y - plan.y) * K, LAYOUT_WIDTH * K, p.height * K);
     }
-    return { index: start.page + k, canvas };
+    return { index: start.page + k, canvas, content };
   });
 
-  const notes = scoreToNotes(score, trackIndex, beatPositions(bounds));
   let bar = start.bar;
   const systems: SystemRef[] = layout.systems.map((geom, i) => {
-    const barIds = geom.bars.map((_, j) => barId(layout.systemFirstBar[i] + j));
+    const barIds = geom.bars.map((_, j) => from.ids[layout.systemFirstBar[i] + j]);
     const sys: SystemRef = { ...geom, page: start.page + layout.systemPage[i], index: start.system + i, firstBar: bar, fromScore: true, barIds };
     bar += geom.bars.length;
     return sys;
   });
   const parsed: ParsedSystem[] = layout.systems.map((geom, i) => ({
-    bars: notes.bars.slice(layout.systemFirstBar[i], layout.systemFirstBar[i] + geom.bars.length),
+    bars: geom.bars.map((_, j) => {
+      const k = layout.systemFirstBar[i] + j;
+      return placeBeats(from.read[k], drawn[k]);
+    }),
   }));
+  const placed: Record<string, Bar> = {};
+  edited.forEach((bar, k) => {
+    if (bar) placed[from.ids[k]] = placeBeats(bar, drawn[k]);
+  });
 
   renderer.destroy();
-  return { pages, systems, parsed, tuning: notes.tuning, warnings: notes.warnings };
+  return { pages, systems, parsed, edits: placed };
+}
+
+/** Everything that decides what page `k` looks like: where its lines and bars are, and the
+ *  notes in them and in the bars either side (ties and slides reach across). */
+function pageContent(layout: ScoreLayout, k: number, drawn: Bar[], edited: (Bar | undefined)[]): string {
+  const lines = layout.systems.flatMap((s, i) => (layout.systemPage[i] === k ? [{ ...s, first: layout.systemFirstBar[i] }] : []));
+  const first = Math.max(0, (lines[0]?.first ?? 0) - 1);
+  const last = lines.length ? lines[lines.length - 1].first + lines[lines.length - 1].bars.length : 0;
+  return JSON.stringify([layout.pages[k].height, lines, drawn.slice(first, last + 1), edited.slice(first, last + 1).map((b) => !!b)]);
 }

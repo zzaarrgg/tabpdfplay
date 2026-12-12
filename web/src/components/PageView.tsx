@@ -11,6 +11,9 @@ interface Props {
   bars: ScoreBar[];
   showLayout: boolean;
   showNotes: boolean;
+  /** In edit mode: show the notes on images and PDFs anyway, as the picture can't show edits.
+   *  Recordings and score files are drawn with theirs. */
+  showEdited?: boolean;
   /** Called with fraction `x` (0-1) across bar `index` when a bar is clicked (and whether
    *  Shift was held). Omit to disable. */
   onBarClick?: (index: number, x: number, shift: boolean) => void;
@@ -30,7 +33,7 @@ interface Props {
 /** Displays one rasterised page with an SVG overlay in page-pixel coordinates.
  *  The overlay scales with the canvas, so everything drawn on it (layout, parsed notes,
  *  playback cursor) uses the same coordinates as layout detection. */
-export const PageView = memo(function PageView({ page, systems, bars, showLayout, showNotes, onBarClick, clickTitle, selected, range, taps, registerCursor, onReview }: Props) {
+export const PageView = memo(function PageView({ page, systems, bars, showLayout, showNotes, showEdited, onBarClick, clickTitle, selected, range, taps, registerCursor, onReview }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const lineRef = useRef<SVGLineElement>(null);
@@ -86,7 +89,7 @@ export const PageView = memo(function PageView({ page, systems, bars, showLayout
               {b.tapped && <TapMark x={b.x0} system={s} />}
               {b.problem && <ProblemBar bar={b} system={s} />}
               {b.review && <LowConfidenceBar bar={b} system={s} onReview={onReview} />}
-              {showNotes && b.bar && <ParsedNotes bar={b} system={s} />}
+              {(showNotes || (showEdited && !s.fromScore)) && b.bar && <ParsedNotes bar={b} system={s} />}
               {range && b.index >= range[0] && b.index <= range[1] ? (
                 <SelectedBeat bar={b} system={s} beat={null} />
               ) : (
@@ -234,8 +237,9 @@ function ProblemBar({ bar, system: s }: { bar: ScoreBar; system: SystemRef }) {
 
 /** Draws what was parsed so it can be compared with the image: fret numbers just above
  *  their string line, each beat's duration in the rhythm row, and a time signature above
- *  the start of its bar (the image keeps the one it was drawn with). */
-function ParsedNotes({ bar, system: s }: { bar: ScoreBar; system: SystemRef }) {
+ *  the start of its bar (an image keeps the one printed on it). Bars that look the same are
+ *  skipped, as an edit makes a new score of every bar. */
+const ParsedNotes = memo(function ParsedNotes({ bar, system: s }: { bar: ScoreBar; system: SystemRef }) {
   const sp = s.spacing;
   const durY = s.lines[5] + sp * 1.1;
   return (
@@ -264,4 +268,6 @@ function ParsedNotes({ bar, system: s }: { bar: ScoreBar; system: SystemRef }) {
       })}
     </g>
   );
-}
+}, (a, b) => looks(a) === looks(b));
+
+const looks = ({ bar, system }: { bar: ScoreBar; system: SystemRef }) => JSON.stringify([bar.x0, bar.x1, bar.bar, system.lines, system.spacing]);

@@ -190,7 +190,8 @@ Both start the server (port 8787) and the web app. Stop them with Ctrl+C.
   **Read notes again** re-reads everything; unchanged lines come back instantly from the
   cache.
 - **Show notes** draws what was read over the image: frets in blue just above their
-  string, note lengths in purple under the staff.
+  string, note lengths in purple under the staff. On recordings and Guitar Pro / MusicXML
+  files this repeats the tab itself, so you can turn it off there.
 - Bars **outlined in red** don't add up to their time signature; hover for details.
   Check them, and fix them with the editor. Reading is good but not perfect.
 - **Show layout** shows the detected lines and numbered bars, which helps if a line or
@@ -240,7 +241,10 @@ and the exports, not how notes are read. Recordings are re-fretted for the new t
   - **Bar:** time signature and tempo starting at this bar.
 - ◀ ▶ move between beats. Other buttons: **♪ Hear beat**, **+ Beat after**, **Delete
   beat**, and **Undo all edits to this bar**. Esc closes the panel.
-- Edits apply straight away, and are kept when notes are read again.
+- Edits apply straight away, and are kept when notes are read again. Recordings and Guitar
+  Pro / MusicXML files are redrawn with them, so the tab always shows your version; bars may
+  shift along as you change note lengths. Images and PDFs can't be redrawn: there your edits
+  show in blue and purple over the picture.
 - **Bars** (recordings and Guitar Pro / MusicXML files, not yet images): click a bar, or
   click one and Shift-click another to select several. The **Bar** panel deletes them:
   the bars after close up and are numbered on from 1. **Restore deleted bars** (shown
@@ -255,7 +259,8 @@ and the exports, not how notes are read. Recordings are re-fretted for the new t
 ### Exporting
 Click **Export…**, enter a title, choose the first and last bar (as numbered on the
 tab), then pick a format:
-- **Image (.png):** those bars cut from the tab, with the title on top.
+- **Image (.png):** those bars cut from the tab, with the title on top. Edits show in
+  recordings and Guitar Pro / MusicXML files, but not in images and PDFs you added.
 - **PDF (.pdf):** the same, on A4 pages numbered "Page x of y". Lines of tab are never
   split across pages; tick **PDF: respect page breaks** to start a new page at the page
   breaks you've set.

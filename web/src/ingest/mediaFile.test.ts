@@ -1,6 +1,6 @@
 import * as alphaTab from '@coderline/alphatab';
 import { describe, expect, it } from 'vitest';
-import { arrange, formatBeat, type Detection } from '@tabpdfplay/shared';
+import { arrange, formatBeat, parseBeat, type Detection } from '@tabpdfplay/shared';
 import { addBarStart, addTaps, removeBarStart, addCut, barAnchor, isMediaFile, transcriptionToScore, type SavedTranscription } from './mediaFile';
 import { readScoreFile, scoreToNotes } from './scoreFile';
 import { decodeProject, encodeProject } from '../state/project';
@@ -49,6 +49,19 @@ describe('audio and video sources', () => {
     expect(bar1.slice(0, 3)).toEqual(['4 5:0', '4 4:2', '4 3:2']);
     expect(['4 2:1', '4 3:5']).toContain(bar1[3]);
     expect(bar2.at(-1)).toMatch(/^2 .*1:0 2:0 3:1 4:2 5:2 6:0$/);
+  });
+
+  it('writes edited bars in place of those transcribed, as often as asked', () => {
+    const { score, scoreWith } = transcriptionToScore(transcription, 'Test');
+    const read = scoreToNotes(score, 0).bars;
+    const edited = { ...read[0], timeSignature: [3, 4] as [number, number], tempo: 80, beats: ['0.2 4 5:0', '0.5 2 4:7'].map(parseBeat) };
+    const now = scoreToNotes(scoreWith([edited]), 0).bars;
+    expect(rhythmAndNotes(now)).toEqual([['4 5:0', '2 4:7'], rhythmAndNotes(read)[1]]);
+    expect([now[0].timeSignature, now[0].tempo]).toEqual([[3, 4], 80]);
+    // Like any time signature, it carries on to the bars after.
+    expect(scoreWith([edited]).masterBars[1].timeSignatureNumerator).toBe(3);
+    // Those transcribed are still there to go back to.
+    expect(scoreToNotes(scoreWith([]), 0).bars).toEqual(read);
   });
 
   it('exports to Guitar Pro and reads back the same notes', () => {

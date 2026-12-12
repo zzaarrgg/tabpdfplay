@@ -31,7 +31,11 @@ export function barIdAt(sys: SystemRef, i: number): string {
   return sys.barIds?.[i] ?? `${sys.barIds?.[0] ?? `line${sys.index}`}+${i}`;
 }
 
-const same = (a: Bar | undefined, b: Bar | undefined) => JSON.stringify(a) === JSON.stringify(b);
+/** Whether two bars are written the same, wherever their beats are drawn. */
+const same = (a: Bar | undefined, b: Bar | undefined) => {
+  const text = (bar: Bar | undefined) => JSON.stringify(bar && { ...bar, beats: bar.beats.map((x) => ({ ...x, x: 0 })) });
+  return text(a) === text(b);
+};
 
 /** A line as read with the user's edits on top, or null if none of its bars is edited. */
 export function applyEdits(sys: SystemRef, read: ParsedSystem, edits: BarEdits): ParsedSystem | null {

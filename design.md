@@ -312,6 +312,23 @@ The pipeline for an image (or a PDF without readable text) is:
   or re-fretting a recording drops its edits, as its bars change. A line read with more
   bars than were found gives the extra bars IDs of their own.
 - The edit operations are pure functions with tests (`web/src/editor/edits.ts`).
+- **Drawing edits.** Recordings and score files are drawn again with each edit, so the black
+  notation and PNG/PDF exports show it. (At first edits were only overlaid in blue on a
+  picture of the original.) Images and PDFs keep the overlay.
+  - Bars *as read* and *as drawn* are kept apart. `parse` always holds the bars as read, to
+    undo and compare with; only their beat positions come from the drawing. A source's
+    `Drawable` holds them and can write a score with edits in place of some (`scoreWith`).
+    `drawScore` draws that, and `withEdits` puts it in the document in the same update as
+    the edit, renumbering the lines after it.
+  - Recordings' scores are ours, so the edited bars just go in. In a score file only the
+    edited bars are replaced (`applyBarEdits`), first voice only, so the others keep
+    everything our model leaves out, such as strum arrows and captions.
+  - Cost per edit on the Forcione recording (263 bars, 13 pages), development build: about
+    155 ms, from 120 ms when nothing was redrawn. Working out the bars again (about 440 ms)
+    isn't needed for an edit. Pages that come out the same keep their canvas, and bars
+    that look the same skip the overlay.
+  - Considered: another tab component that supports editing. None found was mature and did
+    the playback, Guitar Pro files and recording sync that alphaTab does here.
 
 ## Sources and projects
 
@@ -513,8 +530,8 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
     phrase matching), 20–54% of all untapped bars, as most of them never repeat. Weights
     were chosen on other simulated performances of the same two tabs. Not confirmed on the
     real recording: there are no reliable bar starts for it to compare with.
-  - Taps made while playing are applied on pausing: redrawing takes about 2 s, moves the
-    music on the page and restarts the synth.
+  - Taps made while playing are applied on pausing: working out the bars takes about
+    half a second, and redrawing moves the music on the page and restarts the synth.
   - Rejected: re-tracking the beat from the taps, which would give more regular bars but
     change note lengths; the user asked for the timing to be kept.
   - **Corrected notes (`recut.ts`, `recutEdits` in `barEdits.ts`).** Recordings' ticks don't
@@ -585,7 +602,7 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
 
 ### In the app (`web/src/ingest/mediaFile.ts`)
 - The arranged bars become an alphaTab score and go through the Guitar Pro source path
-  (`renderScoreFile`), so drawing, cursor, seeking, editing, tunings and exports work
+  (`drawScore`), so drawing, cursor, seeking, editing, tunings and exports work
   unchanged. Their lines are marked as already read.
 - Frets are chosen for the project's tuning. Changing the tuning re-frets recordings:
   the document is rebuilt source by source, recordings re-arranged from their saved

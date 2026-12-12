@@ -20,6 +20,11 @@ describe('edits kept per bar', () => {
     expect(applyEdits(sys, read, edits)).toBeNull();
   });
 
+  it('drops an edit changed back by hand, though drawing it moved its beats', () => {
+    const edits = recordEdits(sys, read, { bars: [bar(1, 0), bar(2, 3, 0.4)] }, {});
+    expect(recordEdits(sys, read, { bars: [bar(1, 0), bar(2, 0, 0.4)] }, edits)).toEqual({});
+  });
+
   it('gives extra IDs to bars beyond those found on the line', () => {
     expect(barIdAt(sys, 1)).toBe('0:1');
     expect(barIdAt(sys, 2)).toBe('0:0+2');

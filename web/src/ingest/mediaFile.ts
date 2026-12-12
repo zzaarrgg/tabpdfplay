@@ -10,7 +10,7 @@
  */
 import * as alphaTab from '@coderline/alphatab';
 import { arrange, type Bar, type BarPlace, type Beat, type Detection, type TranscribeResponse } from '@tabpdfplay/shared';
-import type { Score, ScoreBar } from '../model/score';
+import { carryTimes, type Score, type ScoreBar } from '../model/score';
 import { toAlphaTab } from '../playback/toAlphaTab';
 import type { Tuning } from '../model/tuning';
 import { base64ToBytes } from '../state/project';
@@ -172,7 +172,15 @@ export async function transcribeFile(file: File, signal?: AbortSignal): Promise<
 export function transcriptionToScore(
   t: SavedTranscription,
   title: string,
-): { score: alphaTab.model.Score; warnings: string[]; timeSignature: [number, number]; timing: RecordingTiming; marks: BarMark[] } {
+): {
+  score: alphaTab.model.Score;
+  /** The score with edited bars (by index) in place of those transcribed. */
+  scoreWith(edits: (Bar | undefined)[]): alphaTab.model.Score;
+  warnings: string[];
+  timeSignature: [number, number];
+  timing: RecordingTiming;
+  marks: BarMark[];
+} {
   const arranged = arrange(t.detection, {
     tuning: t.tuning,
     timeSignature: t.timeSignature,
@@ -238,8 +246,17 @@ export function transcriptionToScore(
     problem: null,
     ...marks[index],
   }));
-  const ours: Score = { tempo: first.tempo ?? 120, bars: scoreBars, tuning: t.tuning };
-  return { score: toAlphaTab(ours, { title }), warnings, timeSignature, timing, marks };
+  const scoreWith = (edits: (Bar | undefined)[]) => {
+    const bars = scoreBars.map((b, i) => edits[i] ?? b.bar);
+    const times = carryTimes(bars);
+    const ours: Score = {
+      tempo: bars[0]?.tempo ?? first.tempo ?? 120,
+      bars: scoreBars.map((b, i) => ({ ...b, bar: bars[i], timeSignature: times[i] })),
+      tuning: t.tuning,
+    };
+    return toAlphaTab(ours, { title });
+  };
+  return { score: scoreWith([]), scoreWith, warnings, timeSignature, timing, marks };
 }
 
 /** A bar's opening beats with ties into them removed (the notes they continued are gone). */
