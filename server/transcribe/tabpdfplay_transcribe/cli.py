@@ -1,16 +1,19 @@
 """Hear the notes and beats in an audio or video file.
 
-    tabpdfplay-transcribe INPUT --json-out notes.json [--audio-out audio.m4a] [--device auto]
+    tabpdfplay-transcribe INPUT --json-out notes.json [--audio-out audio.m4a]
+                            [--detector basic-pitch|guitar] [--device auto]
 
 Writes JSON matching shared/src/transcribe/detection.ts:
     {version, duration, notes: [{start, end, pitch, velocity, rise, phaseMin, phaseMean}],
-     beats, downbeats, device}
+     beats, downbeats, device, detector, beatNotes (with --detector guitar)}
 
 - ffmpeg reads any audio or video file and gives mono 22.05 kHz audio (and, with
   --audio-out, a small mono AAC copy that TabPdfPlay keeps in saved projects).
 - Basic Pitch (Spotify) finds the notes. Its ONNX model runs with onnxruntime: on a Mac
   through Core ML (GPU / Neural Engine), elsewhere on the CPU.
-- Each note's attack is measured (rise, phase): whether its pitch really starts anew or
+- Or, with --detector guitar, a model trained on guitar recordings does (guitar.py).
+  Basic Pitch's notes are then given as beatNotes, as the beat is counted from those.
+- Each of Basic Pitch's notes has its attack measured (rise, phase): whether its pitch really starts anew or
   was already ringing. The note detector often splits a ringing note in two when another
   string is struck; the arranger joins those (shared/src/transcribe/repeats.ts).
 - beat_this (CPJKU) finds beats and bar starts, with PyTorch on the Mac GPU (MPS), CUDA
@@ -291,7 +294,7 @@ def detect_beats(audio, sr: int, device: str) -> tuple[list[float], list[float],
 # ---------------------------------------------------------------------------
 
 
-def transcribe(src: Path, audio_out: Path | None, device: str) -> dict:
+def transcribe(src: Path, audio_out: Path | None, device: str, detector: str = "basic-pitch") -> dict:
     if not src.is_file():
         raise TranscribeError(f"File not found: {src}")
     with tempfile.TemporaryDirectory(prefix="tabpdfplay-") as tmp:
@@ -312,6 +315,20 @@ def transcribe(src: Path, audio_out: Path | None, device: str) -> dict:
         measure_attacks(audio, sr, notes)
         log(f"attacks: measured in {time.monotonic() - t0:.1f}s")
 
+        beat_notes = None
+        if detector == "guitar":
+            from .guitar import detect_guitar_notes
+
+            # These get no attacks measured: those feed the arranger's clean-up, which was
+            # fitted to Basic Pitch's mistakes and gains nothing here.
+            t0 = time.monotonic()
+            beat_notes = notes
+            try:
+                notes, note_device = detect_guitar_notes(audio, sr, torch_device(device), log)
+            except OSError as e:
+                raise TranscribeError(f"The guitar model could not be loaded ({e}). It is downloaded from huggingface.co the first time.") from e
+            log(f"guitar notes: {len(notes)} found on {note_device} in {time.monotonic() - t0:.1f}s")
+
         t0 = time.monotonic()
         beats, downbeats, beat_device = detect_beats(audio, sr, device)
         log(f"beats: {len(beats)} beats, {len(downbeats)} bars on {beat_device} in {time.monotonic() - t0:.1f}s")
@@ -323,6 +340,8 @@ def transcribe(src: Path, audio_out: Path | None, device: str) -> dict:
         "beats": beats,
         "downbeats": downbeats,
         "device": f"notes: {note_device}, beats: {beat_device}",
+        "detector": detector,
+        **({"beatNotes": beat_notes} if beat_notes is not None else {}),
     }
 
 
@@ -332,10 +351,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json-out", type=Path, help="where to write the notes and beats (default: stdout)")
     ap.add_argument("--audio-out", type=Path, help="also write the audio as mono AAC (.m4a)")
     ap.add_argument("--device", default=os.environ.get("TRANSCRIBE_DEVICE", "auto"), choices=["auto", "cpu", "mps", "cuda"])
+    ap.add_argument("--detector", default="basic-pitch", choices=["basic-pitch", "guitar"], help="what finds the notes")
     args = ap.parse_args(argv)
 
     try:
-        result = transcribe(args.input, args.audio_out, args.device)
+        result = transcribe(args.input, args.audio_out, args.device, args.detector)
     except TranscribeError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

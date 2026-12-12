@@ -86,6 +86,7 @@ Copy `server/.env.example` to `server/.env` and change what you need:
 | `CLAUDE_BIN` | `claude` | Path to the Claude Code CLI |
 | `PARSE_CONCURRENCY` | `3` | Lines read at once |
 | `TRANSCRIBE_DEVICE` | `auto` | Where transcription runs: `auto` (Mac GPU, CUDA or CPU), `cpu`, `mps` or `cuda` |
+| `GUITAR_MODEL` | downloaded | The guitar model's weights file, if you have downloaded it yourself |
 | `TRANSCRIBE_CMD` | `uv run …` | Command to run the helper instead, e.g. a virtualenv's `tabpdfplay-transcribe` |
 | `PORT` | `8787` | Server port |
 
@@ -121,6 +122,14 @@ Both start the server (port 8787) and the web app. Stop them with Ctrl+C.
   editor: fast passages, ringing chords and string noise can produce extra or missing
   notes, and the rhythm follows the beats heard, so loose timing can come out as odd note
   lengths.
+- **Notes by** (shown once a recording is added) chooses what finds the notes. **Basic
+  Pitch** is the default. The **Guitar model** is trained on guitar recordings and found
+  more of the notes, with fewer wrong ones, on our test recordings, above all in chords. It
+  takes longer (about half a minute per minute of recording without a GPU) and may do less
+  well on electric guitar. Switching finds the notes again from the recording kept in the
+  project: the bars you tapped, deleted bars, titles and page breaks stay, but corrections
+  to notes are dropped, so save the project first. Switching back to Basic Pitch is instant.
+  The model (about 100 MB) is downloaded from Hugging Face the first time.
 - Strings and frets are chosen for the **project's tuning**, aiming for the easiest
   fingering. Changing the tuning re-frets recordings already added; edits to their bars
   are dropped, as the bars can change. You can also set the tuning before adding any
@@ -155,7 +164,7 @@ Both start the server (port 8787) and the web app. Stop them with Ctrl+C.
   in twenty. Tick **All notes** (next to Time) to keep them, for example to check a
   passage by ear with the switch on Recording; like Time, it rebuilds the recording and
   drops edits to it. Recordings transcribed before note attacks were measured keep all
-  their notes.
+  their notes. The Guitar model needs no such clean-up, so there the tick box is hidden.
 - The **Tab / Recording** switch in the player chooses what you hear: the tab played, or
   the recording itself, with the cursor following it bar by bar. Press **T** to switch. Clicking a bar, the
   arrow keys and the BPM control work in both: lowering the BPM slows the recording down
@@ -182,7 +191,7 @@ Both start the server (port 8787) and the web app. Stop them with Ctrl+C.
   project.
 - The same helper runs on its own from a terminal:
   `uv run --project server/transcribe tabpdfplay-transcribe song.mp3` prints the notes
-  and beats as JSON.
+  and beats as JSON (`--detector guitar` for the guitar model).
 
 ### Reading notes from images
 - Click **Read notes**. Each line of tab takes about 10–40 seconds, and 3 lines are read
@@ -299,6 +308,8 @@ TabPdfPlay is released under the MIT License: see [LICENSE](LICENSE).
 
 It uses open-source components under their own licences, including alphaTab (MPL-2.0),
 Basic Pitch (Apache-2.0), beat_this (MIT), PyTorch (BSD-3-Clause), ONNX Runtime (MIT),
+piano_transcription_inference (MIT), the guitar model's weights (published as MIT; trained on
+the GAPS recordings, which are CC BY-NC-SA 4.0; downloaded, not included here),
 pdf.js (Apache-2.0), React (MIT), the Bravura music font (SIL OFL 1.1) and the Sonivox
 soundfont (Apache-2.0). The transcription models were fitted on the GuitarSet dataset
 (Xi et al., ISMIR 2018, CC BY 4.0). The full list, with licence texts, is in

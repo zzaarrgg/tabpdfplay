@@ -298,7 +298,8 @@ export function arrange(detection: Detection, opts: ArrangeOptions): Arrangement
   const lowest = Math.min(...opts.tuning);
   const highest = Math.max(...opts.tuning) + (opts.maxFret ?? 20);
   const playable = detection.notes.filter((n) => n.end - n.start >= MIN_NOTE_SECONDS);
-  const inRange = playable.filter((n) => n.pitch >= lowest && n.pitch <= highest);
+  const canPlay = (n: DetectedNote) => n.pitch >= lowest && n.pitch <= highest;
+  const inRange = playable.filter(canPlay);
   if (inRange.length < playable.length) {
     warnings.push(`${playable.length - inRange.length} notes outside the guitar's range in this tuning were left out.`);
   }
@@ -310,7 +311,12 @@ export function arrange(detection: Detection, opts: ArrangeOptions): Arrangement
   // The metre is judged from the notes before leaving out unlikely ones: those mostly
   // sit near real note starts, and without them compound time was chosen for 4 more of
   // GuitarSet's 360 tracks (all 4/4).
-  const heard = opts.keepUnlikely ? notes : dropOvertones(repeats.notes);
+  const beatNotes = detection.beatNotes?.filter((n) => n.end - n.start >= MIN_NOTE_SECONDS && canPlay(n));
+  const heard = beatNotes?.length
+    ? dropOvertones(joinRepeats(beatNotes).notes)
+    : opts.keepUnlikely
+      ? notes
+      : dropOvertones(repeats.notes);
   const empty: Arrangement = { bars: [], timeSignature: [4, 4], autoTimeSignature: true, places: [], beatQuarters: 1, startTime: 0, warnings };
   if (!notes.length) return { ...empty, warnings: [...warnings, 'No notes were heard in this recording.'] };
 

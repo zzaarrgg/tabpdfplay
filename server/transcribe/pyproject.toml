@@ -15,6 +15,9 @@ dependencies = [
   # Measuring note attacks (librosa and scipy also come with basic-pitch).
   "librosa>=0.10",
   "scipy>=1.11",
+  # The guitar note detector's network (guitar.py). audioread: it imports it undeclared.
+  "piano-transcription-inference==0.0.6",
+  "audioread>=3",
   # basic-pitch's resampy (<0.4.3) imports pkg_resources, which setuptools 81 removed.
   "setuptools<81",
 ]

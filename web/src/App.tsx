@@ -23,7 +23,7 @@ import { canJoin, joinRepeats, pitchesInBar, tieHolds, type JoinScope } from './
 import { TrackDialog, type TrackRequest } from './components/TrackDialog';
 import { SCORE_EXTENSIONS } from './ingest/scoreFile';
 import { MEDIA_EXTENSIONS } from './ingest/mediaFile';
-import { TIME_SIGNATURES } from '@tabpdfplay/shared';
+import { TIME_SIGNATURES, type Detector } from '@tabpdfplay/shared';
 import { AboutDialog } from './components/AboutDialog';
 
 export default function App() {
@@ -47,6 +47,7 @@ export default function App() {
   const { pages, systems, parse, score } = doc;
   /** The first recording added, if any: its time signature is shown and set in the toolbar. */
   const recording = doc.sources.find((src) => src.transcription);
+  const detector: Detector = recording?.transcription?.detection.detector ?? 'basic-pitch';
   const [showLayout, setShowLayout] = useState(false);
   const [showNotes, setShowNotes] = useState(true);
   const [editMode, setEditMode] = useState(false);
@@ -525,6 +526,27 @@ export default function App() {
           </label>
         )}
         {recording && (
+          <label
+            className="instrument"
+            title="What finds the notes in recordings. The guitar model is trained on guitar and misses fewer notes, above all in chords; it takes longer. Compare by ear with the recording"
+          >
+            Notes by
+            <select
+              value={detector}
+              disabled={doc.loading}
+              onChange={(e) => {
+                const edited = doc.sources.some((src, i) => src.transcription && Object.keys(doc.edits).some((id) => id.startsWith(`${i}:`)));
+                if (edited && !window.confirm('Your corrections to notes in recordings will be lost. Save the project first if you want to keep them. Find the notes again?')) return;
+                setSelection(null);
+                void doc.setDetector(e.target.value as Detector);
+              }}
+            >
+              <option value="basic-pitch">Basic Pitch</option>
+              <option value="guitar">Guitar model</option>
+            </select>
+          </label>
+        )}
+        {recording && detector === 'basic-pitch' && (
           <label
             className="instrument"
             title="Keep the notes that were probably not played (quiet notes heard alongside louder ones, ringing notes heard again), which are left out otherwise. Compare by ear with the recording"

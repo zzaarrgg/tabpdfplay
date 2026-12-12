@@ -9,7 +9,7 @@
  * a project rebuilds exactly the same bars without the server.
  */
 import * as alphaTab from '@coderline/alphatab';
-import { arrange, type Bar, type BarPlace, type Beat, type Detection, type TranscribeResponse } from '@tabpdfplay/shared';
+import { arrange, type Bar, type BarPlace, type Beat, type Detection, type Detector, type TranscribeResponse } from '@tabpdfplay/shared';
 import { carryTimes, type Score, type ScoreBar } from '../model/score';
 import { toAlphaTab } from '../playback/toAlphaTab';
 import type { Tuning } from '../model/tuning';
@@ -145,11 +145,11 @@ export function addCut(cuts: [number, number][] | undefined, cut: [number, numbe
   return out;
 }
 
-/** Send a file to the server to be transcribed. */
-export async function transcribeFile(file: File, signal?: AbortSignal): Promise<{ detection: Detection; audio: File }> {
+/** Send a file to the server to be transcribed, its notes found by `detector`. */
+export async function transcribeFile(file: File, detector: Detector = 'basic-pitch', signal?: AbortSignal): Promise<{ detection: Detection; audio: File }> {
   let res: Response;
   try {
-    res = await fetch('/api/transcribe', {
+    res = await fetch(`/api/transcribe?detector=${detector}`, {
       method: 'POST',
       headers: { 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(file.name) },
       body: file,

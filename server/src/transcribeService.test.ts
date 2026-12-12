@@ -21,7 +21,7 @@ console.error('[transcribe] notes: 1 found on cpu');
 fs.writeFileSync(out('--audio-out'), 'AAC');
 fs.writeFileSync(out('--json-out'), JSON.stringify({
   version: 1, duration: 2, notes: [{ start: 0, end: 0.5, pitch: 52, velocity: 0.8, rise: 5, phaseMin: 1.2, phaseMean: 1.4 }],
-  beats: [0, 0.5, 1, 1.5, 2], downbeats: [0, 2], device: 'cpu',
+  beats: [0, 0.5, 1, 1.5, 2], downbeats: [0, 2], device: 'cpu', detector: out('--detector'),
 }));
 `;
 
@@ -77,6 +77,18 @@ describe('TranscribeService', () => {
     expect(redone.detection.notes[0].phaseMean).toBe(1.4);
     expect(await runs()).toBe(before + 1);
     expect((await service.transcribe(input)).cached).toBe(true);
+  });
+
+  it('keeps what each detector heard apart', async () => {
+    const input = path.join(dir, 'both.mp3');
+    await fs.writeFile(input, 'heard twice');
+    const before = await runs();
+    expect((await service.transcribe(input)).detection.detector).toBe('basic-pitch');
+    const guitar = await service.transcribe(input, 'guitar');
+    expect([guitar.cached, guitar.detection.detector]).toEqual([false, 'guitar']);
+    expect((await service.transcribe(input, 'guitar')).cached).toBe(true);
+    expect((await service.transcribe(input)).detection.detector).toBe('basic-pitch');
+    expect(await runs()).toBe(before + 2);
   });
 
   it("reports the helper's error and caches nothing", async () => {

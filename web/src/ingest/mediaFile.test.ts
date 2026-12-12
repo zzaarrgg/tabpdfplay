@@ -123,6 +123,17 @@ describe('audio and video sources', () => {
     expect(back.transcriptions?.[1]?.keepAllNotes).toBeUndefined();
   });
 
+  it("leaves the guitar detector's notes as heard, and keeps which detector it was in projects", async () => {
+    const heard: SavedTranscription = {
+      ...transcription,
+      detection: { ...transcription.detection, detector: 'guitar', notes: transcription.detection.notes.map(({ start, end, pitch, velocity }) => ({ start, end, pitch, velocity })) },
+    };
+    expect(transcriptionToScore(heard, 'x').warnings).toEqual([]);
+    const file = new File([new Uint8Array([1])], 'song.m4a');
+    const json = await encodeProject({ files: [file], transcriptions: [heard], results: [], edits: {} });
+    expect(decodeProject(json).transcriptions?.[0]).toEqual(heard);
+  });
+
   it('ignores a damaged transcription in a project rather than failing', async () => {
     const audio = new File([new Uint8Array([1])], 'take.m4a', { type: 'audio/mp4' });
     const body = JSON.parse(await encodeProject({ files: [audio], transcriptions: [transcription], results: [], edits: {} }));

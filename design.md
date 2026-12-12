@@ -418,6 +418,26 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
   TFLite dependencies are overridden away (`[tool.uv] override-dependencies`) and its
   bundled **ONNX** model runs with onnxruntime. basic_pitch always opens ONNX models on
   the CPU, so the helper reopens it with the Core ML provider on a Mac.
+- **The guitar model** (`--detector guitar`, `guitar.py`) can find the notes instead: Kong
+  et al.'s piano network retrained on guitar by Riley et al. (GAPS, 2024), in its "paper
+  version". Network and decoding come from `piano-transcription-inference` 0.0.6; the
+  weights are pinned by revision and SHA-256, and loaded with `weights_only` so nothing in
+  the file can run.
+  - **Why a choice, not the default:** on GuitarSet's progression 3 (120 tracks; note
+    starts within 50 ms) it scores 88.7% precision, 90.0% recall, F 89.3, against 86.8 /
+    78.0 / 82.2 for Basic Pitch with our filter. But it was probably trained on part of
+    GuitarSet (it does better still on progressions 1 and 2), so a piece it can't have seen
+    should decide. The weights' licence is also unsettled (MIT, but trained on
+    non-commercial data).
+  - **No clean-up:** joining repeats and leaving out unlikely notes were fitted to Basic
+    Pitch's mistakes. Refitted to this model they gain 0.1, so its notes have no attacks
+    measured, which leaves both off. The overtone rule stays on; it changes nothing here.
+  - **The beat is counted from Basic Pitch's notes** (`beatNotes`), whichever detector's
+    notes are written. The metre rules were fitted to them: from the guitar model's notes the
+    Forcione piece in 12/8 was counted at half speed (129 bars rather than 262), which the
+    Time menu can't put right. It also lets both be compared in the same bars.
+  - **Rejected:** combining both detectors (0.2 better, twice the work), and the same
+    authors' default model (F 83.4) and `guitar-fl` (87.7).
 - **beat_this** (CPJKU, MIT) finds beats and bar starts with PyTorch: MPS on a Mac, CUDA,
   or the CPU, falling back to the CPU if MPS fails. Its weights download on first use.
 - Linux uses the **CPU-only PyTorch** index; the default Linux wheels pull in gigabytes
@@ -428,7 +448,10 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
 ### The server
 - `POST /api/transcribe` takes the raw file (`application/octet-stream`, any size,
   streamed to a temporary file) and returns the detection plus the AAC copy in base64.
-- Results are cached in `server/.cache/transcribe/` by the file's SHA-256. One
+- `?detector=guitar` asks for the guitar model. The app keeps the beats and beat notes it
+  already has when switching, so the bars stay, and switching back to Basic Pitch uses the
+  beat notes rather than hearing the compressed copy again (which gave other bars).
+- Results are cached in `server/.cache/transcribe/` by the file's SHA-256 and detector. One
   transcription runs at a time. Helper errors (`error: …` on stderr) reach the user.
 
 ### Arranging (`shared/src/transcribe/`)
@@ -700,9 +723,8 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
 - Magazine scans: slides, then bends; groups of 5 and 7; the 43 songs not yet cleaned.
 - The local reader for other tab styles (Songsterr screenshots, Guitar Pro PDFs) and as
   the default reader.
-- Recordings: detecting bends, slides, hammer-ons and palm muting; a note detector
-  trained for guitar (filtering can't raise recall); a finer control than All notes over
-  how many doubtful notes to keep.
+- Recordings: detecting bends, slides, hammer-ons and palm muting; a finer control than
+  All notes over how many doubtful notes to keep.
 - Play repeats and alternate endings for GP sources (and for screenshots that show them),
   and voices after the first.
 - Loop any chosen range of bars (Loop now repeats 1, 2, 4 or 8 bars from the cursor).

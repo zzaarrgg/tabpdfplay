@@ -161,6 +161,20 @@ describe('arrange', () => {
     expect(bars.flatMap((b) => b.beats).every((b) => b.duration === 4 && !b.rest)).toBe(true);
   });
 
+  it('counts the beat from beatNotes, whichever notes are written', () => {
+    // Fast notes in threes, of which the notes written are every other first one: alone,
+    // those would be counted in 12/8 at half the speed.
+    const fast = Array.from({ length: 192 }, (_, i) => note(i * 0.125, i * 0.125 + 0.1, 52 + (i % 3), i % 3 ? 0.3 : 0.9));
+    const written = fast.filter((_, i) => i % 6 === 0);
+    const times = (d: Detection) => arrange(d, { tuning: STANDARD, timeSignature: [12, 8] }).places.map((p) => p.times);
+    const guitar: Detection = { ...detection(written, beats(12)), detector: 'guitar', beatNotes: fast };
+    const bar = (t: number[][]) => t[1][0] - t[0][0];
+    expect(bar(times(detection(fast, beats(12))))).toBeCloseTo(1.5);
+    expect(bar(times(guitar))).toBeCloseTo(1.5);
+    expect(bar(times({ ...guitar, beatNotes: undefined }))).toBeCloseTo(3);
+    expect(arrange(guitar, { tuning: STANDARD }).bars.flatMap((b) => b.beats).filter((b) => b.notes.length)).toHaveLength(written.length);
+  });
+
   it("leaves out notes the guitar can't play, without leaving a gap", () => {
     const notes = [note(0, 0.95, 52), note(0.2, 0.3, 90), note(1, 1.95, 30)];
     const { bars, warnings } = arrange(detection(notes), { tuning: STANDARD });

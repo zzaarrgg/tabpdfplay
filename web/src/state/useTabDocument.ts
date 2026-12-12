@@ -14,7 +14,7 @@
  */
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type * as alphaTab from '@coderline/alphatab';
-import { heardAt, LOW_CONFIDENCE, type Bar, type ParseResponse, type ParsedSystem } from '@tabpdfplay/shared';
+import { heardAt, LOW_CONFIDENCE, type Bar, type Detection, type Detector, type ParseResponse, type ParsedSystem } from '@tabpdfplay/shared';
 import { isPdfFile, loadFile, type Page } from '../ingest/loadFile';
 import { pdfTrackList, pdfTrackSystems, readPdfTracks, trackPages } from '../ingest/pdfText';
 import { analysePages, type SystemRef } from '../ingest/analyse';
@@ -137,6 +137,8 @@ async function loadSource(
     /** Opening a saved project: a PDF saved with no pdfTrack was read as images then. */
     fromProject?: boolean;
     transcription?: SavedTranscription;
+    /** What finds the notes in a new recording. */
+    detector?: Detector;
     barChanges?: BarChanges;
     tuning: Tuning;
     onProgress?: (msg: string) => void;
@@ -150,7 +152,7 @@ async function loadSource(
     let keep = file;
     if (!transcription) {
       saved.onProgress?.(`Transcribing ${file.name}… (this can take a minute or two)`);
-      const heard = await transcribeFile(file);
+      const heard = await transcribeFile(file, saved.detector);
       transcription = { detection: heard.detection, tuning: saved.tuning };
       keep = heard.audio;
     }
@@ -412,7 +414,9 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
           try {
             const d = ref.current;
             const start = { source: d.sources.length, page: d.pages.length, system: d.systems.length, bar: barTotal(d.systems) };
-            const loaded = await loadSource(file, start, chooseRef.current, { tuning: d.tuning, onProgress: setProgress }).finally(() =>
+            // New recordings are heard as those already here are.
+            const detector = d.sources.find((src) => src.transcription)?.transcription?.detection.detector;
+            const loaded = await loadSource(file, start, chooseRef.current, { tuning: d.tuning, detector, onProgress: setProgress }).finally(() =>
               setProgress(undefined),
             );
             if (!loaded) continue;
@@ -788,6 +792,59 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
     [update, rebuild],
   );
 
+  /** What each detector heard in each recording, so switching again is instant. */
+  const heardBy = useRef(new WeakMap<File, Partial<Record<Detector, Detection>>>());
+
+  /**
+   * Find every recording's notes again with another detector. The beat and bars stay
+   * as they were counted, and so do tapped bars, deleted stretches and titles, which are kept as times.
+   * Edits are dropped, as they correct the other detector's notes.
+   */
+  const setDetector = useCallback(
+    (detector: Detector) =>
+      enqueue(async () => {
+        setError(undefined);
+        const changed = new Map<File, Detection>();
+        try {
+          for (const src of ref.current.sources) {
+            const was = src.transcription?.detection;
+            if (!was || (was.detector ?? 'basic-pitch') === detector) continue;
+            const known = heardBy.current.get(src.file) ?? {};
+            known[was.detector ?? 'basic-pitch'] = was;
+            heardBy.current.set(src.file, known);
+            if (detector === 'basic-pitch' && was.beatNotes) {
+              // Its notes were kept to count the beat from. Hearing the saved copy of the
+              // audio again would give slightly different ones, and so perhaps other bars.
+              const { beatNotes, device: _, ...rest } = was;
+              known[detector] = { ...rest, notes: beatNotes, detector };
+            } else if (!known[detector]) {
+              setProgress(`Finding the notes in ${src.file.name} again… (this can take a few minutes, longer the first time)`);
+              const { detection } = await transcribeFile(src.file, detector);
+              // The beat goes on being counted from the same notes (Basic Pitch's).
+              const beatNotes = detector === 'basic-pitch' ? undefined : (was.beatNotes ?? was.notes);
+              known[detector] = { ...was, notes: detection.notes, beatNotes, device: detection.device, detector };
+            }
+            changed.set(src.file, known[detector]);
+          }
+        } catch (e) {
+          setError(`The notes could not be found again: ${e instanceof Error ? e.message : String(e)}`);
+          return;
+        } finally {
+          setProgress(undefined);
+        }
+        if (!changed.size) return;
+        update((d) => ({
+          ...d,
+          sources: d.sources.map((src) => {
+            const detection = changed.get(src.file);
+            return detection && src.transcription ? { ...src, transcription: { ...src.transcription, detection } } : src;
+          }),
+        }));
+        rebuild([...changed.keys()], true);
+      }),
+    [enqueue, update, rebuild],
+  );
+
   /** Change one source (its transcription or bar changes) and redraw it. */
   const changeSource = useCallback(
     (file: File, fn: (src: Source) => Source) => {
@@ -1151,6 +1208,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
     editedSystem,
     setTuning,
     setRecordingCounting,
+    setDetector,
     barSource,
     deleteBars,
     restoreBars,

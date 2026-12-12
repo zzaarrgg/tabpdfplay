@@ -8,6 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import { z } from 'zod';
+import { Detector } from '@tabpdfplay/shared';
 import { createParseService, createTranscribeService, createVerifyService } from './config.ts';
 import { TranscribeError } from './transcribeService.ts';
 
@@ -57,12 +58,14 @@ app.post('/api/verify', async (req, reply) => {
 });
 
 app.post('/api/transcribe', async (req, reply) => {
+  const query = z.object({ detector: Detector.optional() }).safeParse(req.query);
+  if (!query.success) return reply.code(400).send({ error: query.error.message });
   const name = decodeURIComponent(String(req.headers['x-file-name'] ?? 'upload'));
   const tmp = path.join(os.tmpdir(), `tabpdfplay-${randomUUID()}${path.extname(name).slice(0, 10)}`);
   try {
     await pipeline(req.body as NodeJS.ReadableStream, createWriteStream(tmp));
-    req.log.info(`transcribe ${name}`);
-    return await transcriber.transcribe(tmp);
+    req.log.info(`transcribe ${name} (${query.data.detector ?? 'basic-pitch'})`);
+    return await transcriber.transcribe(tmp, query.data.detector);
   } catch (e) {
     req.log.error(e);
     const code = e instanceof TranscribeError ? 422 : 502;
