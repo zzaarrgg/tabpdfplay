@@ -21,6 +21,8 @@ interface Props {
     /** Taps not yet applied (playing), and whether there are any applied ones. */
     waiting: number;
     any: boolean;
+    /** Why the last tap did nothing, if so. */
+    problem: string | null;
     onUndo?(): void;
     onClear(): void;
   };
@@ -166,7 +168,7 @@ export function Transport({ state, controls, bpm, onBpm, program, onProgram, bar
             type="button"
             className="button"
             disabled={disabled}
-            title="Press B (or this) on the first beat of each bar while it plays. Bars are redrawn when you pause: the ones you tapped, and the rest to match. While paused, it starts a bar at the cursor, or takes that away again. Notes and timing don't change"
+            title="Press B (or this) on the first beat of each bar while it plays. Bars are redrawn when you pause: the ones you tapped, and the rest to match. While paused, it starts a bar exactly at the note under the cursor, or takes that away again. Notes and timing don't change"
             // Act on the press, not the release, and keep focus off the button.
             onMouseDown={(e) => {
               e.preventDefault();
@@ -180,6 +182,11 @@ export function Transport({ state, controls, bpm, onBpm, program, onProgram, bar
           >
             Bar starts here (B)
           </button>
+          {taps.problem && (
+            <span className="error" role="alert">
+              {taps.problem}
+            </span>
+          )}
           {taps.waiting > 0 ? (
             <span className="muted" role="status">
               {taps.waiting} tapped; pause to redraw

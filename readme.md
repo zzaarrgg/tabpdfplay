@@ -138,12 +138,13 @@ Both start the server (port 8787) and the web app. Stop them with Ctrl+C.
   corrections to notes are kept.
   - You only need to tap the phrases you're sure of. The rest is filled in with bars of the
     length you tapped (or the one set under Time), and bar lines are placed where your tapped
-    phrases come back. Taps needn't be exact: they go to the nearest eighth note.
+    phrases come back. Taps made while playing needn't be exact: they go to the nearest eighth note.
   - Where the time signature keeps changing, or the timing is very free, expect to tap more:
     listen on, and tap a few bars wherever it goes wrong. Tapping a passage again replaces
     the taps there. Lowering the BPM makes fast passages easier.
-  - While paused, **B** starts a bar at the cursor (click a note first), or takes that bar
-    start away again if you had tapped it. Green marks under the tab show the bars you tapped.
+  - While paused, **B** starts a bar exactly on the note under the cursor (click a note
+    first), or takes that bar start away again if it was yours. Use it where a tap went to
+    the wrong note. The one place a bar can't start is inside a triplet. Green marks under the tab show the bars you tapped.
   - **Undo taps** goes back a step; **Clear taps** goes back to the bars as transcribed. Taps
     are saved in the project, and kept when you change Time.
   - Bars can come out with odd lengths, such as 7/8, where the beat found doesn't follow the

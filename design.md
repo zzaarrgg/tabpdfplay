@@ -488,15 +488,19 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
   automatically, bars have 2–4 beats (longer ones come from unreliable bar starts).
 - **Bars from taps (`bars.ts`).** The user taps the first beat of bars they're sure of;
   `barTaps` keeps the runs of taps in seconds. Notes are snapped to the timeline of ticks
-  before bar lines are placed, so moving the lines can't move a note. Lines go on eighth
+  before bar lines are placed, so moving the lines can't move a note. Lines go on sixteenth
   notes, never inside a triplet, and bars can be any length: against the user's tab, bars of
   the Forcione recording last about 8–13 eighths of the beat found, so whole beats only would
   miss the taps.
   - Each run of 4 or more taps is first shifted as a whole (−150 to +300 ms) onto note starts,
     for reaction time and sound delay. Then a small Viterbi search picks the eighths meant.
+  - Bar starts set while paused (`barStarts`) are exact: the note nearest the cursor, on any
+    sixteenth. At first they were treated as taps, so they moved to an eighth: of 288 notes of
+    the Forcione recording, none of the 125 on other sixteenths could start a bar. Inside a
+    triplet (12 of them) no time signature fits, so the app says so and does nothing.
   - The usual bar length is the one that best explains the gaps between taps, allowing for
     missed taps; a time signature asked for wins.
-  - The rest is a dynamic-programming search over eighths: the usual length is free, others
+  - The rest is a dynamic-programming search over sixteenths: the usual length is free, others
     cost more the further off they are. Lines gain most where the chords around them are like
     those around a tapped line (an alignment that allows missed and extra notes), and a
     little on accents and bar starts heard. Places like the middle of a tapped bar lose, at

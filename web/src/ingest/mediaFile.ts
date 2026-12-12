@@ -43,7 +43,12 @@ export interface SavedTranscription {
   /** First beats of bars, tapped by the user (shared bars.ts): runs of times in seconds,
    *  each tapped in one go. */
   barTaps?: number[][];
+  /** Bar starts set exactly, in seconds: while paused, with the cursor on a note. */
+  barStarts?: number[];
 }
+
+/** The bar starts given by the user. */
+export type BarHints = Pick<SavedTranscription, 'barTaps' | 'barStarts'>;
 
 /** Where the beats of a recording's bars fall in it (from arrange()), for playing the
  *  recording in step with the tab. `bars[j]` holds bar j's beat times (or other evenly
@@ -64,35 +69,56 @@ export interface BarMark {
   tapped?: boolean;
 }
 
-/** Taps this close to a new run of taps are replaced by it, as a share of the bar there. */
+/** Taps this close to a newer one are replaced by it, as a share of the bar there. */
 const TAP_REACH = 0.45;
 
-/**
- * Add a run of taps. Earlier taps over the same stretch are replaced, so tapping a phrase
- * again corrects it; `bars` are the bars as now drawn (RecordingTiming.bars).
- */
-export function addTaps(runs: number[][] | undefined, run: number[], bars: number[][]): number[][] {
-  if (!run.length) return runs ?? [];
-  const taps = [...run].sort((a, b) => a - b);
-  const reach = (t: number) => {
-    const b = bars[barAtTime(bars, t) ?? bars.length - 1];
-    return b ? TAP_REACH * (b[b.length - 1] - b[0]) : 0;
-  };
-  const from = taps[0] - reach(taps[0]);
-  const to = taps[taps.length - 1] + reach(taps[taps.length - 1]);
-  const kept = (runs ?? []).flatMap((r) => [r.filter((t) => t < from), r.filter((t) => t > to)]);
-  return [...kept, taps].filter((r) => r.length).sort((a, b) => a[0] - b[0]);
+/** How far (seconds) a bar start given at `t` replaces taps around it. */
+function reach(t: number, bars: number[][]): number {
+  const b = bars[barAtTime(bars, t) ?? bars.length - 1];
+  return b ? TAP_REACH * (b[b.length - 1] - b[0]) : 0;
 }
 
-/** Taps without the one that put a bar line at `time`. */
-export function removeTap(runs: number[][] | undefined, time: number, bars: number[][]): number[][] {
-  const all = (runs ?? []).flat();
-  if (!all.length) return [];
+/** Runs of taps without those from `from` to `to`. Runs are split there, so that the taps
+ *  either side aren't taken to be tapped one after the other. */
+function without(runs: number[][] | undefined, from: number, to: number): number[][] {
+  return (runs ?? []).flatMap((r) => (r.some((t) => t >= from && t <= to) ? [r.filter((t) => t < from), r.filter((t) => t > to)] : [r])).filter((r) => r.length);
+}
+
+/**
+ * Add a run of taps. Earlier bar starts over the same stretch are replaced, so tapping a
+ * phrase again corrects it; `bars` are the bars as now drawn (RecordingTiming.bars).
+ */
+export function addTaps(hints: BarHints, run: number[], bars: number[][]): BarHints {
+  if (!run.length) return hints;
+  const taps = [...run].sort((a, b) => a - b);
+  const from = taps[0] - reach(taps[0], bars);
+  const to = taps[taps.length - 1] + reach(taps[taps.length - 1], bars);
+  return {
+    barTaps: [...without(hints.barTaps, from, to), taps].sort((a, b) => a[0] - b[0]),
+    barStarts: (hints.barStarts ?? []).filter((t) => t < from || t > to),
+  };
+}
+
+/** Two times given for the same bar start, in seconds. */
+const SAME = 0.01;
+
+/** Start a bar exactly at `time`, instead of at any tap near it. Others set exactly stay. */
+export function addBarStart(hints: BarHints, time: number, bars: number[][]): BarHints {
+  const r = reach(time, bars);
+  return {
+    barTaps: without(hints.barTaps, time - r, time + r),
+    barStarts: [...(hints.barStarts ?? []).filter((t) => Math.abs(t - time) > SAME), time].sort((a, b) => a - b),
+  };
+}
+
+/** The bar starts without the one (tapped or set) that put a bar line at `time`. */
+export function removeBarStart(hints: BarHints, time: number, bars: number[][]): BarHints {
+  const { barTaps = [], barStarts = [] } = hints;
+  if (barStarts.some((t) => Math.abs(t - time) <= SAME)) return { barTaps, barStarts: barStarts.filter((t) => Math.abs(t - time) > SAME) };
+  const all = barTaps.flat();
+  if (!all.length) return hints;
   const nearest = all.reduce((a, b) => (Math.abs(b - time) < Math.abs(a - time) ? b : a));
-  const b = bars[barAtTime(bars, time) ?? bars.length - 1];
-  if (!b || Math.abs(nearest - time) > TAP_REACH * (b[b.length - 1] - b[0])) return runs ?? [];
-  // Split there, so the taps either side aren't taken for one long bar tapped in one go.
-  return (runs ?? []).flatMap((r) => (r.includes(nearest) ? [r.filter((t) => t < nearest), r.filter((t) => t > nearest)] : [r])).filter((r) => r.length);
+  return Math.abs(nearest - time) > reach(time, bars) ? hints : { barTaps: without(barTaps, nearest, nearest), barStarts };
 }
 
 /** The moment that stands for a bar: the middle of its first beat. */
@@ -152,6 +178,7 @@ export function transcriptionToScore(
     timeSignature: t.timeSignature,
     keepUnlikely: t.keepAllNotes,
     barTaps: t.barTaps,
+    barStarts: t.barStarts,
     cuts: t.cuts,
   });
   const { warnings, timeSignature, places } = arranged;

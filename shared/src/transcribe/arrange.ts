@@ -14,13 +14,14 @@
 import type { Bar, Beat, Duration, Note } from '../model.ts';
 import type { Detection, DetectedNote } from './detection.ts';
 import { beatPosition, buildGrid, tempoMarks, timeAtBeat, type BeatGrid } from './grid.ts';
-import { EIGHTH, placeBars } from './bars.ts';
+import { placeBars, SIXTEENTH } from './bars.ts';
 import { fretChords, type Position } from './fretting.ts';
 import { findMetre } from './metre.ts';
 import { dropUnlikely } from './likely.ts';
 import { joinRepeats } from './repeats.ts';
 
 const QUARTER = 24; // ticks per quarter note
+const EIGHTH = QUARTER / 2;
 const MIN_NOTE_SECONDS = 0.04;
 const MAX_NOTES = 6;
 
@@ -43,7 +44,9 @@ export interface ArrangeOptions {
    *  go. Bar lines go there, and in between and around as the taps suggest (bars.ts); the
    *  notes keep their timing. Absent: bars follow the bar starts heard. */
   barTaps?: number[][];
-  /** With `barTaps`: stretches whose bars were deleted, in seconds. Bars end and start at
+  /** Bar starts the user set exactly, with the cursor on a note, in seconds. */
+  barStarts?: number[];
+  /** With `barTaps` or `barStarts`: stretches whose bars were deleted, in seconds. Bars end and start at
    *  their edges, so nothing next to them is lost or comes back. */
   cuts?: [number, number][];
 }
@@ -71,8 +74,8 @@ export const TIME_SIGNATURES: [number, number][] = [[2, 4], [3, 4], [4, 4], [6, 
 
 /** Where a written bar falls in the recording and on the timeline. */
 export interface BarPlace {
-  /** Seconds at evenly spaced points through the bar (its beats, or eighth notes if it
-   *  isn't made of whole beats as found), then where it ends. */
+  /** Seconds at evenly spaced points through the bar (its beats, or eighths or
+   *  sixteenths if it isn't made of whole beats as found), then where it ends. */
   times: number[];
   /** Start and end in ticks. A recording's ticks don't depend on its bar lines. */
   start: number;
@@ -106,9 +109,10 @@ interface Event {
   end: number;
 }
 
-/** The time signature of a bar `ticks` long: quarters if whole, else eighths. */
+/** The time signature of a bar `ticks` long: quarters if whole, else eighths or sixteenths. */
 export function barSignature(ticks: number, compound: boolean): [number, number] {
-  return !compound && ticks % QUARTER === 0 ? [ticks / QUARTER, 4] : [ticks / EIGHTH, 8];
+  if (!compound && ticks % QUARTER === 0) return [ticks / QUARTER, 4];
+  return ticks % EIGHTH === 0 ? [ticks / EIGHTH, 8] : [ticks / SIXTEENTH, 16];
 }
 
 /** A stretch of the timeline: a chord (or its tied continuation) or a rest. */
@@ -360,9 +364,10 @@ export function arrange(detection: Detection, opts: ArrangeOptions): Arrangement
   // Bar lines, in ticks: every barTicks, or where the user's taps say.
   let lines = Array.from({ length: grid.barCount + 1 }, (_, j) => j * barTicks);
   let tapped = new Set<number>();
-  if (opts.barTaps?.some((run) => run.length)) {
+  if (opts.barTaps?.some((run) => run.length) || opts.barStarts?.length) {
     const placed = placeBars({
-      taps: opts.barTaps,
+      taps: opts.barTaps ?? [],
+      starts: opts.barStarts,
       cuts: opts.cuts,
       events: events.map((e) => ({
         tick: e.tick,
@@ -453,7 +458,7 @@ export function arrange(detection: Detection, opts: ArrangeOptions): Arrangement
     const start = lines[firstBar + i];
     const end = lines[firstBar + i + 1];
     // Points on the beats found, so playing the recording follows them.
-    const every = start % BEAT === 0 && end % BEAT === 0 ? BEAT : EIGHTH;
+    const every = [BEAT, EIGHTH, SIXTEENTH].find((e) => start % e === 0 && end % e === 0)!;
     const times = Array.from({ length: (end - start) / every + 1 }, (_, k) => timeAt(start + k * every));
     return { times, start, end, tapped: tapped.has(start) };
   });

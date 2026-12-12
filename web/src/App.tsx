@@ -7,7 +7,7 @@ import { nearestBeat } from './editor/edits';
 import { DEFAULT_PROGRAM } from './playback/toAlphaTab';
 import { usePlayer, type Hear, type RecordingMedia } from './playback/usePlayer';
 import { liveTick, useCursor } from './playback/useCursor';
-import { barIndexAt, buildTimeline, cursorAt, tickAtClick } from './playback/timeline';
+import { barStartNear, buildTimeline, cursorAt, tickAtClick } from './playback/timeline';
 import { useTabDocument } from './state/useTabDocument';
 import { download, fileNameFor, isProjectFileName, projectNameOf, saveProjectFile, type SaveHandle } from './state/project';
 import { ExportDialog, type ExportFormat, type ExportOptions } from './components/ExportDialog';
@@ -118,20 +118,28 @@ export default function App() {
   const tapsRef = useRef(taps);
   tapsRef.current = taps;
   const { recordingTime } = player.controls;
-  const { tapBars, untapBar } = doc;
+  const { tapBars, startBar, untapBar } = doc;
+  /** Why B did nothing, if so. */
+  const [tapProblem, setTapProblem] = useState<string | null>(null);
+  useEffect(() => setTapProblem(null), [timeline, player.state.tick, player.state.playing]);
   const recordingFile = media?.file;
   const onTap = useCallback(() => {
     if (!recordingFile) return;
     const tick = liveTick(timeline, player.live.current);
-    const time = recordingTime(tick);
-    if (time === null) return; // in another file's bars
     if (!player.live.current.playing) {
-      const bar = timeline.bars[barIndexAt(timeline, tick)];
+      // Paused: exactly on the note under the cursor, or if that bar start is the user's
+      // already, take it away.
+      const at = barStartNear(timeline, tick);
+      const exact = at && recordingTime(at.tick);
+      if (!at || exact === null) return; // in another file's bars
+      if (!at.allowed) return setTapProblem("A bar can't start inside a triplet");
       setSelection(null); // bars are about to be renumbered
-      if (bar && score.bars[bar.index]?.tapped && Math.abs(tick - bar.start) < 60) untapBar(recordingFile, time);
-      else tapBars(recordingFile, [[time]]);
+      if (at.tick === at.bar.start && score.bars[at.bar.index]?.tapped) untapBar(recordingFile, exact);
+      else startBar(recordingFile, exact);
       return;
     }
+    const time = recordingTime(tick);
+    if (time === null) return; // in another file's bars
     setTaps((runs) => {
       const run = runs[runs.length - 1];
       const last = run?.[run.length - 1];
@@ -139,7 +147,7 @@ export default function App() {
       // Going back (a loop, or a click) starts a new run.
       return last && time > last.time ? [...runs.slice(0, -1), [...run, tap]] : [...runs, [tap]];
     });
-  }, [recordingFile, timeline, player.live, recordingTime, score, tapBars, untapBar]);
+  }, [recordingFile, timeline, player.live, recordingTime, score, startBar, untapBar]);
   useEffect(() => setTaps([]), [recordingFile]);
   const playing = player.state.playing;
   useEffect(() => {
@@ -551,7 +559,8 @@ export default function App() {
             recordingFile && {
               onTap,
               waiting: taps.flat().length,
-              any: !!recording?.transcription?.barTaps?.length,
+              any: !!(recording?.transcription?.barTaps?.length || recording?.transcription?.barStarts?.length),
+              problem: tapProblem,
               onUndo: doc.canUndoTaps(recordingFile)
                 ? () => {
                     setSelection(null);

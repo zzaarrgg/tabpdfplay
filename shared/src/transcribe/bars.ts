@@ -3,20 +3,23 @@
  * for the phrases they understand; this works out the bar lines of the whole recording.
  *
  * Only bar lines move: every note keeps its place on the timeline of ticks (arrange.ts),
- * so bars can have any length in eighth notes and can start between the beats found.
+ * so bars can have any length in sixteenth notes and can start between the beats found.
  *
- * 1. Each tap is put on an eighth-note position near it. A run of taps that is early or late
+ * 1. Each tap is put on an eighth-note position near it. Bar starts set while paused, with
+ *    the cursor on a note, are exact: they go on that note, sixteenths included. A run of taps that is early or late
  *    throughout (reaction, or sound arriving late through wireless headphones) is shifted as
  *    a whole first, so that it falls on note starts.
  * 2. The usual bar length is taken from the taps (unless a time signature was asked for).
- * 3. The rest is filled in by a dynamic-programming search over all eighth positions: bars of
+ * 3. The rest is filled in by a dynamic-programming search over all sixteenth positions: bars of
  *    the usual length cost nothing, others cost more the further off they are, and bar lines
  *    gain where the music is like the start of a tapped bar (the phrase comes back), and a
  *    little on loud or low notes and on bar starts the beat tracker heard.
  */
 
-/** Bar lines are placed on eighth notes. */
-export const EIGHTH = 12; // ticks
+/** Bar lines are placed on sixteenth notes: positions below count these. */
+export const SIXTEENTH = 6; // ticks
+/** Positions in an eighth note: taps made while playing are only this exact. */
+const EIGHTH = 2;
 
 /** A chord on the timeline. */
 export interface BarEvent {
@@ -31,6 +34,8 @@ export interface BarEvent {
 export interface PlaceBarsInput {
   /** Runs of taps, in seconds: each run was tapped in one go. */
   taps: number[][];
+  /** Bar starts set exactly, in seconds. */
+  starts?: number[];
   /** Stretches left out (deleted bars), in seconds: bars end and start at their edges. */
   cuts?: [number, number][];
   events: BarEvent[];
@@ -74,6 +79,8 @@ const COST = {
   perBeat: 0.5,
   /** A bar that isn't a whole number of beats. */
   halfBeat: 0.5,
+  /** Nor of eighths: only next to a bar start set there. */
+  sixteenth: 1.5,
 };
 const GAIN = { phrase: 3, accent: 0.5, downbeat: 0.3 };
 /** Being like the middle of a tapped bar speaks less strongly against a bar line than being
@@ -82,26 +89,28 @@ const AGAINST = 0.4;
 
 export function placeBars(input: PlaceBarsInput): PlacedBars {
   const { events, beat } = input;
-  const at = (tick: number) => Math.round(tick / EIGHTH);
-  const ok = (i: number) => input.allowed(i * EIGHTH);
-  const accents = accentsByEighth(events);
+  const at = (tick: number) => Math.round(tick / SIXTEENTH);
+  const ok = (i: number) => input.allowed(i * SIXTEENTH);
+  const accents = accentsByPosition(events);
 
   // Taps and the edges of deleted stretches are certain bar lines.
   const runs = input.taps.map((run) => snapRun(run, input, accents)).filter((r) => r.length);
-  const tapped = [...new Set(runs.flat())].sort((a, b) => a - b);
+  const exact = (input.starts ?? []).map((t) => at(input.tickAt(t))).filter(ok);
+  const played = runs.flat().filter((i) => !exact.some((e) => Math.abs(e - i) <= EIGHTH));
+  const tapped = [...new Set([...played, ...exact])].sort((a, b) => a - b);
   const edges = (input.cuts ?? []).map(([a, b]): [number, number] => [nearestOk(input.tickAt(a), ok), nearestOk(input.tickAt(b), ok)]);
   const inCut = (i: number) => edges.some(([a, b]) => i > a && i < b);
   const taps = tapped.filter((i) => !inCut(i));
   const edgeSet = new Set(edges.flat().filter((i) => !inCut(i)));
   const certain = [...new Set([...taps, ...edgeSet])].sort((a, b) => a - b);
 
-  const usual = input.fixed ? input.bar : usualBar(runs, beat, input.bar);
-  const bar = usual / EIGHTH;
-  const perBeat = beat / EIGHTH;
+  const usual = input.fixed ? input.bar : usualBar(tapped, beat, input.bar);
+  const bar = usual / SIXTEENTH;
+  const perBeat = beat / SIXTEENTH;
   const maxBar = Math.max(2 * bar, 4 * perBeat);
 
-  const first = Math.floor(input.from / EIGHTH);
-  const last = Math.ceil(input.to / EIGHTH);
+  const first = Math.floor(input.from / SIXTEENTH);
+  const last = Math.ceil(input.to / SIXTEENTH);
   const lo = Math.min(first, certain[0] ?? first) - maxBar;
   const hi = Math.max(last, certain.at(-1) ?? last) + maxBar;
   const size = hi - lo + 1;
@@ -131,7 +140,7 @@ export function placeBars(input: PlaceBarsInput): PlacedBars {
     if (len === bar) return 0;
     // A short bar beside a deleted stretch is what was left of one.
     if (len < bar && (edgeSet.has(from) || edgeSet.has(to))) return 0;
-    return COST.irregular + (COST.perBeat * Math.abs(len - bar)) / perBeat + (len % perBeat ? COST.halfBeat : 0);
+    return COST.irregular + (COST.perBeat * Math.abs(len - bar)) / perBeat + (len % perBeat ? COST.halfBeat : 0) + (len % EIGHTH ? COST.sixteenth : 0);
   };
 
   const isCertain = new Set(certain);
@@ -151,7 +160,7 @@ export function placeBars(input: PlaceBarsInput): PlacedBars {
         back[k] = only - lo;
       } else {
         // Never past a certain line.
-        for (let p = Math.max(lo, i - maxBar, lastCertain); p <= i - 2; p++) {
+        for (let p = Math.max(lo, i - maxBar, lastCertain); p <= i - 2 * EIGHTH; p++) {
           const s = score[p - lo];
           if (s === -Infinity) continue;
           const v = s - lengthCost(p, i);
@@ -177,25 +186,25 @@ export function placeBars(input: PlaceBarsInput): PlacedBars {
     if (score[i - lo] - gain[i - lo] > score[end - lo] - gain[end - lo]) end = i;
   }
   const lines: number[] = [];
-  for (let k = end - lo; k !== -1; k = back[k]) lines.push((k + lo) * EIGHTH);
+  for (let k = end - lo; k !== -1; k = back[k]) lines.push((k + lo) * SIXTEENTH);
   lines.reverse();
-  return { lines, tapped: new Set(taps.map((i) => i * EIGHTH)), bar: usual };
+  return { lines, tapped: new Set(taps.map((i) => i * SIXTEENTH)), bar: usual };
 }
 
 function nearestOk(tick: number, ok: (i: number) => boolean): number {
-  const i = Math.round(tick / EIGHTH);
+  const i = Math.round(tick / SIXTEENTH);
   if (ok(i)) return i;
-  return Math.abs(tick / EIGHTH - (i - 1)) < Math.abs(tick / EIGHTH - (i + 1)) ? i - 1 : i + 1;
+  return Math.abs(tick / SIXTEENTH - (i - 1)) < Math.abs(tick / SIXTEENTH - (i + 1)) ? i - 1 : i + 1;
 }
 
-/** How strongly notes are struck on each eighth, from -1 (nothing) to 1, against the piece. */
-function accentsByEighth(events: BarEvent[]): Map<number, number> {
+/** How strongly notes are struck at each position, from -1 (nothing) to 1, against the piece. */
+function accentsByPosition(events: BarEvent[]): Map<number, number> {
   const sorted = events.map((e) => e.weight).sort((a, b) => a - b);
   const strong = sorted[Math.floor(sorted.length * 0.9)] || 1;
   const out = new Map<number, number>();
   for (const e of events) {
-    if (e.tick % EIGHTH) continue;
-    out.set(e.tick / EIGHTH, Math.min(1, e.weight / strong));
+    if (e.tick % SIXTEENTH) continue;
+    out.set(e.tick / SIXTEENTH, Math.min(1, e.weight / strong));
   }
   return out;
 }
@@ -225,21 +234,21 @@ function shiftOf(run: number[], events: BarEvent[]): number {
   return best;
 }
 
-/** The eighth positions (tick / EIGHTH) meant by a run of taps. */
+/** The positions, on eighth notes, meant by a run of taps. */
 function snapRun(run: number[], input: PlaceBarsInput, accents: Map<number, number>): number[] {
   const times = [...run].sort((a, b) => a - b);
   const shift = shiftOf(times, input.events);
-  const perBeat = input.beat / EIGHTH;
+  const perBeat = input.beat / SIXTEENTH;
   type State = { i: number; score: number; back: State | null };
   let states: State[] = [];
   for (const time of times) {
     const t = time - shift;
-    const pos = input.tickAt(t) / EIGHTH;
-    // Tapping accuracy in eighths, here.
-    const spread = Math.max(0.15, (input.tickAt(t + TAP_SPREAD) - input.tickAt(t - TAP_SPREAD)) / 2 / EIGHTH);
+    const pos = input.tickAt(t) / SIXTEENTH;
+    // Tapping accuracy in positions, here.
+    const spread = Math.max(0.3, (input.tickAt(t + TAP_SPREAD) - input.tickAt(t - TAP_SPREAD)) / 2 / SIXTEENTH);
     const next: State[] = [];
-    for (let i = Math.floor(pos) - 1; i <= Math.ceil(pos) + 1; i++) {
-      if (!input.allowed(i * EIGHTH)) continue;
+    for (let i = (Math.floor(pos / EIGHTH) - 1) * EIGHTH; i <= (Math.ceil(pos / EIGHTH) + 1) * EIGHTH; i += EIGHTH) {
+      if (!input.allowed(i * SIXTEENTH)) continue;
       const own = -(((pos - i) / spread) ** 2) / 2 + 0.7 * (accents.get(i) ?? 0) - (i % perBeat ? 0.3 : 0);
       let best: State | null = null;
       let score = -Infinity;
@@ -263,11 +272,12 @@ function snapRun(run: number[], input: PlaceBarsInput, accents: Map<number, numb
   return out.reverse();
 }
 
-/** The bar length (ticks, whole beats) that best explains the gaps between taps. */
-function usualBar(runs: number[][], beat: number, fallback: number): number {
-  const gaps = runs.flatMap((r) => r.slice(1).map((i, k) => (i - r[k]) * EIGHTH));
-  if (gaps.length < 2) return fallback;
+/** The bar length (ticks, whole beats) that best explains the gaps between tapped lines. */
+function usualBar(tapped: number[], beat: number, fallback: number): number {
   const compound = beat % 24 !== 0;
+  // Further apart than two of the longest bars says nothing.
+  const gaps = tapped.slice(1).map((i, k) => (i - tapped[k]) * SIXTEENTH).filter((g) => g <= 2 * (compound ? 4 : 7) * beat);
+  if (gaps.length < 2) return fallback;
   let best = fallback;
   let bestCost = Infinity;
   for (let n = compound ? 2 : 1; n <= (compound ? 4 : 7); n++) {
@@ -326,7 +336,7 @@ function alikeAlong(events: BarEvent[], a: number, b: number, dir: 1 | -1, n: nu
  * Where tapped phrases come back. Every chord outside the tapped bars is compared, with the
  * chords around it, to every chord inside them. If it is most like one on a tapped bar line,
  * that speaks for a bar line there; if it is more like one elsewhere in a bar, against.
- * Returns evidence from -1 to 1 by eighth position.
+ * Returns evidence from -1 to 1 by position.
  */
 function phraseEvidence(events: BarEvent[], taps: number[], bar: number, certain: number[]): Map<number, number> {
   const out = new Map<number, number>();
@@ -335,12 +345,12 @@ function phraseEvidence(events: BarEvent[], taps: number[], bar: number, certain
   const onLine = new Set(taps);
   const bars = certain.slice(1).flatMap((b, k): [number, number][] => {
     const a = certain[k];
-    return onLine.has(a) && b - a < ONE_BAR * bar ? [[a * EIGHTH, b * EIGHTH]] : [];
+    return onLine.has(a) && b - a < ONE_BAR * bar ? [[a * SIXTEENTH, b * SIXTEENTH]] : [];
   });
   const known: { e: number; line: boolean }[] = [];
   const isKnown = new Uint8Array(events.length);
   events.forEach((ev, e) => {
-    const line = onLine.has(ev.tick / EIGHTH);
+    const line = onLine.has(ev.tick / SIXTEENTH);
     if (!line && !bars.some(([a, b]) => ev.tick >= a && ev.tick < b)) return;
     known.push({ e, line });
     isKnown[e] = 1;
@@ -358,7 +368,7 @@ function phraseEvidence(events: BarEvent[], taps: number[], bar: number, certain
     }
     const s = Math.max(line, other);
     if (s < ALIKE) return;
-    const i = Math.round(ev.tick / EIGHTH);
+    const i = Math.round(ev.tick / SIXTEENTH);
     const v = (line >= other ? 1 : -AGAINST) * Math.min(1, (s - ALIKE) / 0.3 + 0.3) * Math.min(1, 0.3 + Math.abs(line - other) / 0.15);
     const old = out.get(i);
     if (old === undefined || Math.abs(v) > Math.abs(old)) out.set(i, v);

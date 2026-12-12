@@ -107,6 +107,26 @@ export function tickAtClick(t: Timeline, barIndex: number, x: number): number {
   return best.tick;
 }
 
+const SIXTEENTH = TICKS_PER_WHOLE / 16;
+
+/**
+ * The note (or rest) nearest `tick`, for starting a bar there: its tick, its bar, and
+ * whether a bar can start on it, which it can't inside a triplet (no time signature fits).
+ */
+export function barStartNear(t: Timeline, tick: number): { tick: number; bar: TimelineBar; allowed: boolean } | null {
+  const here = barIndexAt(t, tick);
+  const bars = t.bars.slice(here, here + 2); // the next bar's start may be nearest
+  let best: { tick: number; bar: TimelineBar } | null = null;
+  for (const bar of bars) {
+    for (const b of bar.beats.length ? bar.beats : [{ tick: bar.start }]) {
+      if (!best || Math.abs(b.tick - tick) < Math.abs(best.tick - tick)) best = { tick: b.tick, bar };
+    }
+  }
+  if (!best) return null;
+  const off = (best.tick - best.bar.start) % SIXTEENTH;
+  return { ...best, allowed: Math.min(off, SIXTEENTH - off) <= 2 };
+}
+
 /** Ticks per millisecond at `tick`, for estimating the position between player updates. */
 export function ticksPerMs(t: Timeline, tick: number, speed: number): number {
   const bar = t.bars[barIndexAt(t, tick)];

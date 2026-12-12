@@ -23,13 +23,15 @@ import { isScoreFile, listTracks, readScoreFile, renderScoreFile, type TrackInfo
 import { applyBarChanges, sectionText, type BarChanges } from '../ingest/barChanges';
 import {
   addCut,
+  addBarStart,
   addTaps,
   barAnchor,
   barAtTime,
   isMediaFile,
-  removeTap,
+  removeBarStart,
   transcribeFile,
   transcriptionToScore,
+  type BarHints,
   type BarMark,
   type RecordingTiming,
   type SavedTranscription,
@@ -768,45 +770,59 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
     }
   }, [changeSource]);
 
-  /** Earlier taps of each recording, for undoing. */
-  const tapHistory = useRef(new Map<File, (number[][] | undefined)[]>());
+  /** Earlier bar starts given for each recording, for undoing. */
+  const tapHistory = useRef(new Map<File, BarHints[]>());
 
-  /** Change the taps of the recording `file`, keeping the ones before for undoing. */
-  const changeTaps = useCallback(
-    (file: File, fn: (taps: number[][] | undefined, bars: number[][]) => number[][]) => {
-      const src = ref.current.sources.find((s) => s.file === file);
-      if (!src?.transcription || !src.timing) return;
-      const old = src.transcription.barTaps;
-      const taps = fn(old, src.timing.bars);
-      if (JSON.stringify(taps) === JSON.stringify(old ?? [])) return;
-      tapHistory.current.set(file, [...(tapHistory.current.get(file) ?? []), old]);
-      changeSource(file, (s) => ({ ...s, transcription: { ...s.transcription!, barTaps: taps.length ? taps : undefined } }));
-    },
+  const putHints = useCallback(
+    (file: File, { barTaps, barStarts }: BarHints) =>
+      changeSource(file, (s) => ({
+        ...s,
+        transcription: { ...s.transcription!, barTaps: barTaps?.length ? barTaps : undefined, barStarts: barStarts?.length ? barStarts : undefined },
+      })),
     [changeSource],
   );
 
-  /** Put bar lines where the user tapped (runs of seconds into the recording, each tapped in
-   *  one go), and work out the rest of the recording's bars from all taps so far. */
-  const tapBars = useCallback(
-    (file: File, runs: number[][]) => changeTaps(file, (taps, bars) => runs.reduce((all, run) => addTaps(all, run, bars), taps ?? [])),
-    [changeTaps],
+  /** Change the bar starts given for the recording `file`, keeping the ones before for undoing. */
+  const changeHints = useCallback(
+    (file: File, fn: (hints: BarHints, bars: number[][]) => BarHints) => {
+      const src = ref.current.sources.find((s) => s.file === file);
+      if (!src?.transcription || !src.timing) return;
+      const { barTaps, barStarts } = src.transcription;
+      const old: BarHints = { barTaps, barStarts };
+      const next = fn(old, src.timing.bars);
+      const text = (h: BarHints) => JSON.stringify([h.barTaps ?? [], h.barStarts ?? []]);
+      if (text(next) === text(old)) return;
+      tapHistory.current.set(file, [...(tapHistory.current.get(file) ?? []), old]);
+      putHints(file, next);
+    },
+    [putHints],
   );
 
-  /** Take away the tap that put a bar line at `time`. */
-  const untapBar = useCallback((file: File, time: number) => changeTaps(file, (taps, bars) => removeTap(taps, time, bars)), [changeTaps]);
+  /** Put bar lines where the user tapped (runs of seconds into the recording, each tapped in
+   *  one go), and work out the rest of the recording's bars from all bar starts given so far. */
+  const tapBars = useCallback(
+    (file: File, runs: number[][]) => changeHints(file, (hints, bars) => runs.reduce((h, run) => addTaps(h, run, bars), hints)),
+    [changeHints],
+  );
+
+  /** Start a bar exactly at `time`. */
+  const startBar = useCallback((file: File, time: number) => changeHints(file, (hints, bars) => addBarStart(hints, time, bars)), [changeHints]);
+
+  /** Take away the tap, or bar start set, that put a bar line at `time`. */
+  const untapBar = useCallback((file: File, time: number) => changeHints(file, (hints, bars) => removeBarStart(hints, time, bars)), [changeHints]);
 
   /** Back to the bars as first transcribed. */
-  const clearTaps = useCallback((file: File) => changeTaps(file, () => []), [changeTaps]);
+  const clearTaps = useCallback((file: File) => changeHints(file, () => ({})), [changeHints]);
 
-  /** Undo the last change to a recording's taps. */
+  /** Undo the last change to a recording's bar starts. */
   const undoTaps = useCallback(
     (file: File) => {
       const history = tapHistory.current.get(file);
       if (!history?.length) return;
       tapHistory.current.set(file, history.slice(0, -1));
-      changeSource(file, (s) => ({ ...s, transcription: { ...s.transcription!, barTaps: history.at(-1) } }));
+      putHints(file, history[history.length - 1]);
     },
-    [changeSource],
+    [putHints],
   );
   const canUndoTaps = useCallback((file: File) => !!tapHistory.current.get(file)?.length, []);
 
@@ -1016,6 +1032,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
     setSection,
     setPageBreak,
     tapBars,
+    startBar,
     untapBar,
     clearTaps,
     undoTaps,

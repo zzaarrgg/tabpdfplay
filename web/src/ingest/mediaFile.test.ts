@@ -1,7 +1,7 @@
 import * as alphaTab from '@coderline/alphatab';
 import { describe, expect, it } from 'vitest';
 import { arrange, formatBeat, type Detection } from '@tabpdfplay/shared';
-import { addTaps, removeTap, addCut, barAnchor, isMediaFile, transcriptionToScore, type SavedTranscription } from './mediaFile';
+import { addBarStart, addTaps, removeBarStart, addCut, barAnchor, isMediaFile, transcriptionToScore, type SavedTranscription } from './mediaFile';
 import { readScoreFile, scoreToNotes } from './scoreFile';
 import { decodeProject, encodeProject } from '../state/project';
 import { STANDARD_TUNING } from '../model/tuning';
@@ -202,14 +202,34 @@ describe('audio and video sources', () => {
 
     it('replaces taps tapped again, and takes single ones away', () => {
       const bars = Array.from({ length: 10 }, (_, j) => [0, 1, 2, 3, 4].map((k) => j * 2 + k / 2));
-      const runs = addTaps(undefined, [2, 4, 6, 8, 10], bars);
-      expect(runs).toEqual([[2, 4, 6, 8, 10]]);
+      const hints = addTaps({}, [2, 4, 6, 8, 10], bars);
+      expect(hints).toEqual({ barTaps: [[2, 4, 6, 8, 10]], barStarts: [] });
       // Tapped again from 4.5 to 6.5: the old taps there go, those either side stay.
-      expect(addTaps(runs, [4.5, 6.5], bars)).toEqual([[2], [4.5, 6.5], [8, 10]]);
-      expect(addTaps(runs, [14], bars)).toEqual([[2, 4, 6, 8, 10], [14]]);
-      expect(removeTap(runs, 6.1, bars)).toEqual([[2, 4], [8, 10]]);
-      expect(removeTap(runs, 15, bars)).toEqual(runs);
-      expect(removeTap([[3]], 3, bars)).toEqual([]);
+      expect(addTaps(hints, [4.5, 6.5], bars).barTaps).toEqual([[2], [4.5, 6.5], [8, 10]]);
+      expect(addTaps(hints, [14], bars).barTaps).toEqual([[2, 4, 6, 8, 10], [14]]);
+      expect(removeBarStart(hints, 6.1, bars).barTaps).toEqual([[2, 4], [8, 10]]);
+      expect(removeBarStart(hints, 15, bars)).toEqual(hints);
+      expect(removeBarStart({ barTaps: [[3]] }, 3, bars).barTaps).toEqual([]);
+    });
+
+    it('keeps bar starts set exactly beside each other, replacing only taps near them', () => {
+      const bars = Array.from({ length: 10 }, (_, j) => [0, 1, 2, 3, 4].map((k) => j * 2 + k / 2));
+      const one = addBarStart({ barTaps: [[2, 4, 6, 8]] }, 6.5, bars);
+      expect(one).toEqual({ barTaps: [[2, 4], [8]], barStarts: [6.5] });
+      const two = addBarStart(one, 6.75, bars);
+      expect(two.barStarts).toEqual([6.5, 6.75]);
+      expect(addBarStart(two, 6.5, bars)).toEqual(two);
+      expect(removeBarStart(two, 6.5, bars)).toEqual({ ...two, barStarts: [6.75] });
+      // Tapping the passage again takes over from both.
+      expect(addTaps(two, [5, 7, 9], bars)).toEqual({ barTaps: [[2, 4], [5, 7, 9]], barStarts: [] });
+    });
+
+    it('saves bar starts set exactly', async () => {
+      const audio = new File([new Uint8Array([1])], 'take.m4a', { type: 'audio/mp4' });
+      const save = async (barStarts: unknown) =>
+        decodeProject(await encodeProject({ files: [audio], transcriptions: [{ ...threeBars(), barStarts: barStarts as number[] }], results: [], edits: {} })).transcriptions?.[0]?.barStarts;
+      expect(await save([1.5, 4])).toEqual([1.5, 4]);
+      expect(await save(['x'])).toBeUndefined();
     });
 
     it('keeps them in projects', async () => {

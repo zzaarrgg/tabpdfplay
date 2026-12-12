@@ -99,6 +99,26 @@ describe('bars from taps', () => {
     whole(r.bars);
   });
 
+  it('starts a bar exactly where one was set, on sixteenths too, and fills in from there', () => {
+    const d = eighths(scale(64));
+    // A note a sixteenth after eighth 20.
+    const at = t(20) + BEAT / 4;
+    d.notes.push({ start: at, end: at + BEAT / 4, pitch: 80, velocity: 0.7 });
+    d.notes.sort((a, b) => a.start - b.start);
+    const before = arrange(d, { tuning: TUNING });
+    const r = arrange(d, { tuning: TUNING, barStarts: [at] });
+    expect(r.places.filter((p) => p.tapped).map((p) => p.times[0])).toEqual([expect.closeTo(at)]);
+    expect(struck(r)).toEqual(struck(before));
+    whole(r.bars);
+    // With a tapped phrase either side, only the bars next to it are odd.
+    const both = arrange(d, { tuning: TUNING, barStarts: [at], barTaps: [[0, 8, 16].map(t), [32, 40, 48].map(t)] });
+    expect(starts(both).some((s) => Math.abs(s - at) < 1e-6)).toBe(true);
+    for (const i of [0, 8, 16, 32, 40, 48]) expect(starts(both).some((s) => Math.abs(s - t(i)) < 1e-6)).toBe(true);
+    expect(both.bars.some((b) => b.timeSignature?.[1] === 16)).toBe(true);
+    expect(struck(both)).toEqual(struck(before));
+    whole(both.bars);
+  });
+
   it('never divides a triplet', () => {
     const d = eighths(scale(32));
     // Beat 5 (eighths 8-9) becomes a triplet.
@@ -128,7 +148,8 @@ describe('bars from taps', () => {
       const ts = ([undefined, [3, 4], [6, 8], [12, 8]] as const)[k % 4] as [number, number] | undefined;
       const barTaps = Array.from({ length: 1 + (k % 3) }, (_, r) => Array.from({ length: 1 + Math.floor(rnd() * 5) }, (_, i) => r * 5 + rnd() + i * 0.9));
       const before = arrange(d, { tuning: TUNING, timeSignature: ts });
-      const after = arrange(d, { tuning: TUNING, timeSignature: ts, barTaps });
+      const barStarts = k % 2 ? [2 + rnd() * 10, 2 + rnd() * 10] : undefined;
+      const after = arrange(d, { tuning: TUNING, timeSignature: ts, barTaps, barStarts });
       expect(struck(after)).toEqual(struck(before));
       whole(after.bars);
       after.places.slice(1).forEach((p, j) => expect(p.start).toBe(after.places[j].end));
