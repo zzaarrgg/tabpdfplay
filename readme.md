@@ -161,7 +161,8 @@ Both start the server (port 8787) and the web app. Stop them with Ctrl+C.
   arrow keys and the BPM control work in both: lowering the BPM slows the recording down
   without changing its pitch.
 - **Loop** (1, 2, 4 or 8 bars) plays the bars from the cursor over and over, in either
-  mode, so you can switch between the recording and the tab on the same bars.
+  mode, so you can switch between the recording and the tab on the same bars. Click
+  another bar to play the same number of bars over and over from the start of that one.
 - **Notes heard twice.** When another string is struck while a note rings, the note is
   sometimes heard again and written as struck twice. About a third of these are joined
   automatically, from how the note starts in the audio (recordings transcribed before

@@ -110,7 +110,8 @@ export default function App() {
   const scrollerRef = useRef<HTMLElement>(null);
   const timeline = useMemo(() => buildTimeline(score), [score]);
   const registerCursor = useCursor(timeline, player.live, systems, scrollerRef);
-  const { seekTick } = player.controls;
+  const { seekTick, playLoopFrom } = player.controls;
+  const loopStart = player.state.loop?.from;
 
   // Tapping the first beat of bars. While playing, taps wait (shown on the tab) until it
   // stops, as redrawing moves the music on the page and would interrupt the sound.
@@ -169,11 +170,14 @@ export default function App() {
   // one selected); otherwise it seeks there.
   const onBarClick = useCallback(
     (index: number, x: number, shift: boolean) => {
-      if (!editMode) seekTick(tickAtClick(timeline, index, x));
+      // While looping, clicking another bar plays the loop from there; in the loop's first bar it
+      // goes to the note clicked, as without a loop.
+      if (!editMode && loopStart !== undefined && index !== loopStart) playLoopFrom(index);
+      else if (!editMode) seekTick(tickAtClick(timeline, index, x));
       else if (shift) setSelection((cur) => (cur ? { ...cur, to: index } : { bar: index, beat: null }));
       else setSelection({ bar: index, beat: nearestBeat(score.bars[index]?.bar ?? null, x) });
     },
-    [editMode, score, seekTick, timeline],
+    [editMode, score, seekTick, playLoopFrom, loopStart, timeline],
   );
   // In edit mode the play cursor follows the beat being edited (clicked, or stepped to with
   // ◀ ▶), so play starts from there. While playing it is left alone, so the music carries on.

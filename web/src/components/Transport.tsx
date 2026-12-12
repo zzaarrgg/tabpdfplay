@@ -146,7 +146,7 @@ export function Transport({ state, controls, bpm, onBpm, program, onProgram, bar
         </span>
       )}
 
-      <label className="instrument" title="Play a few bars over and over, from the bar under the cursor">
+      <label className="instrument" title="Play a few bars over and over, from the bar under the cursor. Click another bar to play the loop from there">
         Loop
         <select value={loopBars} onChange={(e) => onLoopBars(Number(e.target.value))} disabled={disabled}>
           {LOOP_CHOICES.map((n) => (
