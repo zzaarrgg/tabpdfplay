@@ -28,6 +28,8 @@ PITCHES = 88  # from A0
 SEGMENT = 10 * SAMPLE_RATE
 BATCH = 4
 ONSET, OFFSET, FRAME = 0.3, 0.3, 0.1  # the model's own thresholds
+LEVEL = 10 ** (-30 / 20)  # average (RMS) level to give the model: -30 dB of full scale
+MAX_GAIN = 100.0  # 40 dB: don't turn near-silence up into noise
 
 
 def weights_path(log) -> Path:
@@ -82,6 +84,15 @@ def load_model(path: Path, dev: str):
     return model.eval().to(dev)
 
 
+def set_level(audio):
+    """The whole recording turned up or down to the level the model works at. It hears
+    level as it is, and misses notes in recordings much louder than its training ones."""
+    import numpy as np
+
+    rms = float(np.sqrt(np.mean(np.square(audio, dtype=np.float64)))) if len(audio) else 0.0
+    return audio * np.float32(min(LEVEL / rms, MAX_GAIN)) if rms > 0 else audio
+
+
 def run_model(audio, model, dev: str) -> dict:
     """The model's outputs for the whole recording: 10 s at a time, half overlapping, keeping
     the middle of each stretch."""
@@ -113,7 +124,7 @@ def detect_guitar_notes(audio, sr: int, dev: str, log) -> tuple[list[dict], str]
     import librosa
 
     path = weights_path(log)
-    y = librosa.resample(audio, orig_sr=sr, target_sr=SAMPLE_RATE)
+    y = set_level(librosa.resample(audio, orig_sr=sr, target_sr=SAMPLE_RATE))
     try:
         output = run_model(y, load_model(path, dev), dev)
     except Exception as e:  # MPS lacks some operators on older macOS / PyTorch

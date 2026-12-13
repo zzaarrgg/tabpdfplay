@@ -424,11 +424,19 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
   weights are pinned by revision and SHA-256, and loaded with `weights_only` so nothing in
   the file can run.
   - **Why a choice, not the default:** on GuitarSet's progression 3 (120 tracks; note
-    starts within 50 ms) it scores 88.7% precision, 90.0% recall, F 89.3, against 86.8 /
+    starts within 50 ms) it scores 88.9% precision, 89.7% recall, F 89.3, against 86.8 /
     78.0 / 82.2 for Basic Pitch with our filter. But it was probably trained on part of
     GuitarSet (it does better still on progressions 1 and 2), so a piece it can't have seen
     should decide. The weights' licence is also unsettled (MIT, but trained on
     non-commercial data).
+  - **The level is set first** (`set_level`): the whole recording is turned up or down to
+    average -30 dB (RMS), by at most +40 dB. The network takes level as it finds it, and
+    misses notes in recordings much louder than its training ones. The Forcione recording
+    averages -10 dB: it gave 1,961 notes as it was and 2,692 with the level set (96% of the
+    clear plucks Basic Pitch hears, up from 83%). GuitarSet is quiet (about -20 to -40 dB),
+    so it never showed this, and scores the same either way. Anything from about -21 to
+    -39 dB gives much the same notes, so one change for the whole recording is enough: a
+    passage 20 dB below the rest is still heard, though at 30 dB below a quarter is lost.
   - **No clean-up:** joining repeats and leaving out unlikely notes were fitted to Basic
     Pitch's mistakes. Refitted to this model they gain 0.1, so its notes have no attacks
     measured, which leaves both off. The overtone rule stays on; it changes nothing here.
