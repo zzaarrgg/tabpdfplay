@@ -2,6 +2,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AnthropicApiBackend } from './backends/anthropicApi.ts';
 import { ClaudeCliBackend } from './backends/claudeCli.ts';
+import { LocalReaderBackend } from './backends/localReader.ts';
 import type { ParseBackend } from './backends/types.ts';
 import { ParseService } from './parseService.ts';
 import { TranscribeService } from './transcribeService.ts';
@@ -23,8 +24,10 @@ export function createParseService(log?: (msg: string) => void): ParseService {
       bin: process.env.CLAUDE_BIN || undefined,
       model: process.env.PARSE_MODEL || undefined,
     });
+  } else if (kind === 'local') {
+    backend = new LocalReaderBackend();
   } else {
-    throw new Error(`Unknown PARSER "${kind}" (use claude-cli or api)`);
+    throw new Error(`Unknown PARSER "${kind}" (use local, claude-cli or api)`);
   }
 
   return new ParseService({

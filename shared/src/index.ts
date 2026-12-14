@@ -8,3 +8,4 @@ export * from './snap.ts';
 export * from './transcribe/index.ts';
 export * from './pdf/extract.ts';
 export * from './pdf/readTab.ts';
+export * from './read/readTabImage.ts';

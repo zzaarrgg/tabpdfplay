@@ -72,7 +72,7 @@ Copy `server/.env.example` to `server/.env` and change what you need:
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `PARSER` | `claude-cli` | `claude-cli` uses your Claude Code login; `api` uses an API key |
+| `PARSER` | `claude-cli` | `local` reads tab on this machine (no login; tuned on Guitar Pro-style tab, see `shared/src/read`); `claude-cli` uses your Claude Code login; `api` uses an API key |
 | `ANTHROPIC_API_KEY` | | Needed only with `PARSER=api` |
 | `PARSE_MODEL` | Opus | `opus`/`sonnet` for the CLI, or an API model id |
 | `PARSE_EFFORT` | `high` | API only: `low` to `max` |

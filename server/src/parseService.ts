@@ -44,14 +44,18 @@ export class ParseService {
     // The cache holds Claude's answer as given; string snapping runs on every read, so
     // improvements to it also apply to answers cached earlier.
     type Cached = Pick<ParseResponse, 'system' | 'problems' | 'backend'>;
+    // A local reader is fast and changes as it improves, so its answers are not cached.
+    const useCache = !this.opts.backend.deterministic;
     let cached = true;
-    let answer = await readJson<Cached>(cacheFile);
+    let answer = useCache ? await readJson<Cached>(cacheFile) : undefined;
     if (!answer) {
       cached = false;
       const result = await this.limit(() => this.parseWithRetry(png, barCount));
       answer = { system: result.system, problems: result.problems, backend: this.opts.backend.name };
-      await fs.mkdir(this.opts.cacheDir, { recursive: true });
-      await fs.writeFile(cacheFile, JSON.stringify(answer));
+      if (useCache) {
+        await fs.mkdir(this.opts.cacheDir, { recursive: true });
+        await fs.writeFile(cacheFile, JSON.stringify(answer));
+      }
     }
 
     const { system, fixes } = this.snap(answer.system, png, barCount);
@@ -74,7 +78,7 @@ export class ParseService {
   /** One attempt, plus one retry with feedback if the answer has fixable problems. */
   private async parseWithRetry(png: Buffer, barCount: number): Promise<Attempt> {
     const first = await this.attempt(png, barCount);
-    if (first.problems.length === 0) return first;
+    if (first.problems.length === 0 || this.opts.backend.deterministic) return first;
 
     this.opts.log?.(`retrying after: ${first.problems.join('; ')}`);
     const feedback =
@@ -92,7 +96,7 @@ export class ParseService {
 
   private async attempt(png: Buffer, barCount: number, feedback?: string): Promise<Attempt> {
     const t = Date.now();
-    const { output, costUsd } = await this.opts.backend.run(png, userText(barCount, feedback));
+    const { output, costUsd } = await this.opts.backend.run(png, userText(barCount, feedback), barCount);
     this.opts.log?.(
       `${this.opts.backend.name}: ${((Date.now() - t) / 1000).toFixed(1)}s` +
         (costUsd !== undefined ? `, $${costUsd.toFixed(3)} API-equivalent` : ''),
