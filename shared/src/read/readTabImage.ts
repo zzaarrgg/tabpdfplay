@@ -19,6 +19,9 @@ import type { Pixels, StaffSystem } from '../layout.ts';
 import type { WireSystem } from '../wire.ts';
 import { DARK, ch, classify, components, cw, cx, cy, luminance, pageTemplates, type Component } from './glyphs.ts';
 
+/** Bars read with less confidence than this are flagged for checking. */
+export const LOW_CONFIDENCE = 0.7;
+
 export interface LocalRead {
   bars: WireSystem['bars'];
   /** 0-1 per bar: the weakest digit or rhythm reading in it. */
@@ -117,6 +120,7 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
   const slashes: { c: Component; dir: '/' | '\\' }[] = [];
   const rests: RestMark[] = [];
   const candidates: { c: Component; s: number }[] = [];
+  const unknownXs: number[] = [];
   const firstBarEnd = layout.bars[0]?.x1 ?? 0;
   // The clef and time signature sit before the first bar, or inside it when no bar line
   // closes the clef.
@@ -144,7 +148,10 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
       if (dir) slashes.push({ c, dir });
       else if (g && g.score > 0.45) candidates.push({ c, s });
       else if (rest) rests.push(rest);
-      else log.push(`unknown glyph ${gw}x${gh} at x=${Math.round(cx(c))} string ${s + 1} (best ${g?.glyph} ${g?.score.toFixed(2)})`);
+      else {
+        unknownXs.push(cx(c));
+        log.push(`unknown glyph ${gw}x${gh} at x=${Math.round(cx(c))} string ${s + 1} (best ${g?.glyph} ${g?.score.toFixed(2)})`);
+      }
     } else if (gw >= 0.25 * sp && gw < 0.8 * sp && gh >= 0.25 * sp && gh < 0.8 * sp && diagonal(c, labels, w)) {
       slashes.push({ c, dir: diagonal(c, labels, w)! });
     } else {
@@ -272,7 +279,7 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
           best = { x, top: y0, bot: y - 1 };
       }
     }
-    if (!best) return { duration: 1, dots: 0, score: 0.8 };
+    if (!best) return { duration: 1, dots: 0, score: 0.9 };
     const stem = best;
     const dots = dotsRightOf(stem.x, stem.bot);
     if (stem.top - bottom > 1.1 * sp) return { duration: 2, dots, score: 0.9 };
@@ -336,7 +343,8 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
   layout.bars.forEach((bar, bi) => {
     const span = bar.x1 - bar.x0;
     const inBar = beats.filter((b) => b.x >= bar.x0 && b.x < bar.x1);
-    let conf = 1;
+    // Ink on a string that could not be read makes the whole bar doubtful.
+    let conf = unknownXs.some((x) => x >= bar.x0 && x < bar.x1) ? 0.5 : 1;
     const strs = inBar.map((b) => {
       const pos = ((b.x - bar.x0) / span).toFixed(2);
       if (b.rest) {
@@ -523,9 +531,9 @@ function restGlyph(c: Component, sp: number, lines: number[]): RestMark | null {
   // Whole rest hangs from the second line; half rest sits on the third.
   if (fillRatio > 0.8 && gw > 0.5 * sp && gw < 1.1 * sp && gh > 0.15 * sp && gh < 0.6 * sp) {
     const hangs = Math.abs(c.y0 - lines[1]) < Math.abs(c.y1 - lines[2]);
-    return { x: cx(c), duration: hangs ? 1 : 2, score: 0.8 };
+    return { x: cx(c), duration: hangs ? 1 : 2, score: 0.85 };
   }
-  if (gh > 1.4 * sp && gh < 3 * sp && gw < 1.0 * sp) return { x: cx(c), duration: 4, score: 0.6 };
-  if (gh > 0.8 * sp && gh <= 1.4 * sp && gw < 0.9 * sp) return { x: cx(c), duration: 8, score: 0.5 };
+  if (gh > 1.4 * sp && gh < 3 * sp && gw < 1.0 * sp) return { x: cx(c), duration: 4, score: 0.75 };
+  if (gh > 0.8 * sp && gh <= 1.4 * sp && gw < 0.9 * sp) return { x: cx(c), duration: 8, score: 0.75 };
   return null;
 }

@@ -124,6 +124,12 @@ body { margin: 0; }
 .parsed text { font-weight: 700; paint-order: stroke; stroke: #fff; stroke-width: 3px; }
 .parsed .fret { fill: #1565c0; }
 .parsed .dur { fill: #7b1fa2; }
+.low-confidence .outline { fill: rgb(255 160 0 / 0.08); stroke: #ffa000; stroke-width: 2; stroke-dasharray: 6 3; pointer-events: none; }
+.review-button { cursor: pointer; pointer-events: all; }
+.review-button rect { fill: #fff8e1; stroke: #ffa000; stroke-width: 1.5; }
+.review-button:hover rect { fill: #ffe082; }
+.review-button text { fill: #5d4037; font-family: system-ui, sans-serif; pointer-events: none; }
+.review-status { fill: #e65100; font-family: system-ui, sans-serif; font-style: italic; }
 .problem { fill: rgb(229 57 53 / 0.07); stroke: #e53935; stroke-width: 2; pointer-events: all; cursor: help; }
 
 /* Workspace: pages plus the editor panel */

@@ -25,6 +25,7 @@ interface Attempt {
   system: ParsedSystem;
   problems: string[];
   raw: unknown;
+  confidence?: number[];
 }
 
 export class ParseService {
@@ -43,7 +44,7 @@ export class ParseService {
 
     // The cache holds Claude's answer as given; string snapping runs on every read, so
     // improvements to it also apply to answers cached earlier.
-    type Cached = Pick<ParseResponse, 'system' | 'problems' | 'backend'>;
+    type Cached = Pick<ParseResponse, 'system' | 'problems' | 'backend' | 'confidence'>;
     // A local reader is fast and changes as it improves, so its answers are not cached.
     const useCache = !this.opts.backend.deterministic;
     let cached = true;
@@ -51,7 +52,7 @@ export class ParseService {
     if (!answer) {
       cached = false;
       const result = await this.limit(() => this.parseWithRetry(png, barCount));
-      answer = { system: result.system, problems: result.problems, backend: this.opts.backend.name };
+      answer = { system: result.system, problems: result.problems, backend: this.opts.backend.name, confidence: result.confidence };
       if (useCache) {
         await fs.mkdir(this.opts.cacheDir, { recursive: true });
         await fs.writeFile(cacheFile, JSON.stringify(answer));
@@ -96,7 +97,7 @@ export class ParseService {
 
   private async attempt(png: Buffer, barCount: number, feedback?: string): Promise<Attempt> {
     const t = Date.now();
-    const { output, costUsd } = await this.opts.backend.run(png, userText(barCount, feedback), barCount);
+    const { output, costUsd, confidence } = await this.opts.backend.run(png, userText(barCount, feedback), barCount);
     this.opts.log?.(
       `${this.opts.backend.name}: ${((Date.now() - t) / 1000).toFixed(1)}s` +
         (costUsd !== undefined ? `, $${costUsd.toFixed(3)} API-equivalent` : ''),
@@ -114,7 +115,7 @@ export class ParseService {
     // Only bars whose time signature is known within this system can be checked here;
     // the browser re-checks across systems once every system is parsed.
     problems.push(...checkBarLengths(system.bars, null).values());
-    return { system, problems, raw: wire.data };
+    return { system, problems, raw: wire.data, confidence };
   }
 
   /** Run fn when fewer than `concurrency` parses are in flight. */

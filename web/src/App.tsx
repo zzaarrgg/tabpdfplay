@@ -299,6 +299,8 @@ export default function App() {
   const failed = parse.flatMap((p, i) => (p.status === 'error' ? [`Line ${i + 1}: ${p.error}`] : []));
   const parsing = parse.some((p) => p.status === 'parsing');
   const toCheck = score.bars.filter((b) => b.problem).length;
+  const lowBars = score.bars.filter((b) => b.review === 'low').map((b) => b.index);
+  const checkingCount = score.bars.filter((b) => b.review === 'checking').length;
   const editedLines = doc.editedBars;
 
   return (
@@ -363,6 +365,24 @@ export default function App() {
             {toCheck ? `${toCheck} bar${toCheck === 1 ? '' : 's'} to check` : 'All bars add up'}
           </span>
         )}
+        {lowBars.length > 0 && (
+          <select
+            className="review-select"
+            value=""
+            title="Bars the reader was unsure of are outlined in amber"
+            onChange={(e) => {
+              if (e.target.value === 'check') void doc.checkBars(lowBars);
+              else if (e.target.value === 'accept') doc.acceptBars(lowBars);
+            }}
+          >
+            <option value="" disabled>
+              {lowBars.length} low-confidence bar{lowBars.length === 1 ? '' : 's'}…
+            </option>
+            <option value="check">Send all to Claude to check</option>
+            <option value="accept">Accept all as read</option>
+          </select>
+        )}
+        {checkingCount > 0 && <span>Claude is checking {checkingCount} bar{checkingCount === 1 ? '' : 's'}…</span>}
         {failed.length > 0 && (
           <span className="error" title={failed.join('\n')}>
             {failed.length} line{failed.length === 1 ? '' : 's'} failed
@@ -514,6 +534,9 @@ export default function App() {
                 selected={sel && sel.scoreBar.page === p.index ? { bar: selection!.bar, beat: sel.beat } : undefined}
                 range={range}
                 registerCursor={registerCursor}
+                onReview={(index, action) =>
+                  action === 'check' ? void doc.checkBars([index]) : doc.acceptBars([index])
+                }
               />
               </Fragment>
             ))
@@ -565,6 +588,7 @@ export default function App() {
                 </button>
               )}
               <p className="muted">Bars outlined in red don't add up to their time signature.</p>
+              <p className="muted">Bars outlined in amber were read with low confidence: ask Claude to check them, or accept them.</p>
             </aside>
           )
         )}
