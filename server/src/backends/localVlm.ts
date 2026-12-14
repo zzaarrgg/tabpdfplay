@@ -38,7 +38,8 @@ export class LocalVlmBackend implements ParseBackend {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           model: this.model,
-          stream: false,
+          // Streamed so a slow (thinking) answer doesn't hit fetch's 5-minute header timeout.
+          stream: true,
           think: this.think,
           format: WIRE_JSON_SCHEMA,
           keep_alive: '30m',
@@ -53,9 +54,16 @@ export class LocalVlmBackend implements ParseBackend {
       throw new Error(`local-vlm: can't reach Ollama at ${this.url} (is it running?): ${(e as Error).message}`);
     }
     if (!res.ok) throw new Error(`local-vlm: Ollama ${res.status}: ${(await res.text()).slice(0, 300)}`);
-    const body = (await res.json()) as { message?: { content?: string }; done_reason?: string };
-    if (body.done_reason === 'length') throw new Error('local-vlm: the model ran out of output tokens');
-    const text = body.message?.content ?? '';
+    let text = '';
+    let doneReason: string | undefined;
+    for (const line of (await res.text()).split('\n')) {
+      if (!line.trim()) continue;
+      const chunk = JSON.parse(line) as { message?: { content?: string }; done_reason?: string; error?: string };
+      if (chunk.error) throw new Error(`local-vlm: Ollama: ${chunk.error}`);
+      text += chunk.message?.content ?? '';
+      doneReason = chunk.done_reason ?? doneReason;
+    }
+    if (doneReason === 'length') throw new Error('local-vlm: the model ran out of output tokens');
     try {
       return { output: JSON.parse(text) };
     } catch {
