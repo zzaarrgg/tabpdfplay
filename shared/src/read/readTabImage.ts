@@ -409,7 +409,8 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
   // --- Text around the staff --------------------------------------------------------
   function readTimeSignature(): string | null {
     const near = comps.filter(
-      (c) => c.x0 >= layout.staffLeft && cx(c) < Math.min(clefEnd + sp, firstBarEnd) && cw(c) > 0.5 * sp,
+      // Right of the clef's T-A-B letters, which would otherwise pass for stacked digits.
+      (c) => c.x0 >= layout.staffLeft + 1.5 * sp && cx(c) < Math.min(clefEnd + sp, firstBarEnd) && cw(c) > 0.5 * sp,
     );
     // The two digits often touch: split a glyph as tall as both at its middle.
     const parts = near.flatMap((c) => {
@@ -449,8 +450,10 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
   }
 
   function readTempo(): { bpm: number; x: number } | null {
-    const above = comps.filter((c) => c.y1 < top - 0.8 * sp && ch(c) > 0.6 * sp && ch(c) < 1.6 * sp);
-    for (const eq of comps.filter((c) => c.y1 < top - 0.8 * sp && cw(c) > 0.4 * sp && ch(c) < 0.25 * sp)) {
+    // Only this system's own band: on a full page the line above has its own text.
+    const band = (c: Component) => c.y1 < top - 0.8 * sp && c.y0 >= Math.max(layout.bbox.y, top - 6 * sp);
+    const above = comps.filter((c) => band(c) && ch(c) > 0.6 * sp && ch(c) < 1.6 * sp);
+    for (const eq of comps.filter((c) => band(c) && cw(c) > 0.4 * sp && ch(c) < 0.25 * sp)) {
       // "=" is two short bars; take the upper one and read digits to its right.
       const ds = above
         .filter((c) => c.x0 > eq.x1 && c.x0 - eq.x1 < 4 * sp && Math.abs(cy(c) - cy(eq)) < 0.7 * sp)
