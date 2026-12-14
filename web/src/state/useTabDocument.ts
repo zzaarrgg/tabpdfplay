@@ -10,15 +10,15 @@
  * titles, page breaks).
  */
 import { useCallback, useMemo, useRef, useState } from 'react';
-import type { ParseResponse, ParsedSystem } from '@tabpdfplay/shared';
+import { LOW_CONFIDENCE, type ParseResponse, type ParsedSystem } from '@tabpdfplay/shared';
 import { isPdfFile, loadFile, type Page } from '../ingest/loadFile';
 import { pdfTrackList, pdfTrackSystems, readPdfTracks, trackPages } from '../ingest/pdfText';
 import { analysePages, type SystemRef } from '../ingest/analyse';
-import { parseSystems, type ParseState } from '../parse/parseClient';
+import { parseSystems, readLine as requestLine, type ParseState } from '../parse/parseClient';
 import { assembleScore } from '../model/score';
 import { STANDARD_TUNING, type Tuning } from '../model/tuning';
 import { emptySystem } from '../editor/edits';
-import { decodeProject, encodeProject, isProjectFileName, type ProjectState } from './project';
+import { decodeProject, encodeProject, isProjectFileName, type ProjectState, type Reviewed } from './project';
 import { isScoreFile, listTracks, readScoreFile, renderScoreFile, type TrackInfo } from '../ingest/scoreFile';
 import { applyBarChanges, sectionText, type BarChanges } from '../ingest/barChanges';
 import {
@@ -85,6 +85,10 @@ interface DocData {
   systems: SystemRef[];
   parse: ParseState[];
   edits: BarEdits;
+  /** Low-confidence bars the user accepted or had Claude check, by lasting ID. */
+  reviewed?: Reviewed;
+  /** Bars Claude is checking now, by lasting ID. */
+  checking?: string[];
   tuning: Tuning;
   /** Bumped when the document is replaced, so late parse results for the old one are dropped. */
   generation: number;
@@ -251,6 +255,14 @@ const barTotal = (systems: SystemRef[]) => systems.reduce((n, s) => n + s.bars.l
 const linesOf = (d: Pick<DocData, 'systems'>, src: Source) =>
   d.systems.filter((sys) => sys.page >= src.firstPage && sys.page < src.firstPage + src.pageCount);
 
+/** The line, its bar index within it and the lasting ID of document bar `index`. */
+function locateBar(d: DocData, index: number): { sys: SystemRef; i: number; id: string } | null {
+  const sys = d.systems.find((s) => index >= s.firstBar && index < s.firstBar + s.bars.length);
+  if (!sys) return null;
+  const i = index - sys.firstBar;
+  return { sys, i, id: barIdAt(sys, i) };
+}
+
 /** What was read for a line (before edits), or an empty line. */
 function readLine(d: Pick<DocData, 'parse' | 'systems'>, index: number): ParsedSystem {
   const p = d.parse[index];
@@ -409,6 +421,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
             });
             // Older projects kept whole edited lines.
             next.edits = project.lineEdits ? editsFromLines(next.systems, (k) => readLine(next, k), project.lineEdits) : project.edits;
+            next.reviewed = project.reviewed;
           }
           update(() => next);
           return { bpm: project.bpm, program: project.program };
@@ -536,7 +549,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
         const wasReading = d.parse.some((ps) => ps.status === 'parsing');
         abortRef.current?.abort();
 
-        const next: DocData = { sources: [], pages: [], systems: [], parse: [], edits: d.edits, tuning: d.tuning, generation: d.generation + 1 };
+        const next: DocData = { sources: [], pages: [], systems: [], parse: [], edits: d.edits, reviewed: d.reviewed, tuning: d.tuning, generation: d.generation + 1 };
         const notes: string[] = [];
         let droppedEdits = 0;
         try {
@@ -601,6 +614,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
           return {
             ...next,
             edits,
+            reviewed: cur.reviewed,
             tuning: cur.tuning,
             // Keep anything about a source changed while this ran (that queued another redraw).
             sources: next.sources.map((src) => {
@@ -802,8 +816,87 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
         if (b && (m.section || m.pageBreak)) assembled.bars[first + j] = { ...b, ...m };
       });
     }
+    // Bars the reader was unsure of, until the user accepts them, edits them or has Claude check them.
+    const checking = new Set(data.checking ?? []);
+    for (const s of data.systems) {
+      const p = data.parse[s.index];
+      const conf = p?.status === 'done' ? p.result.confidence : undefined;
+      if (!conf) continue;
+      s.bars.forEach((_, i) => {
+        const b = assembled.bars[s.firstBar + i];
+        if (!b || conf[i] === undefined) return;
+        const id = barIdAt(s, i);
+        const open = conf[i] < LOW_CONFIDENCE && !data.edits[id] && !data.reviewed?.[id];
+        assembled.bars[s.firstBar + i] = {
+          ...b,
+          confidence: conf[i],
+          review: checking.has(id) ? 'checking' : open ? 'low' : undefined,
+        };
+      });
+    }
     return { ...assembled, tuning: data.tuning };
   }, [data, results]);
+
+  /** Accept low-confidence bars as read (by document bar index). */
+  const acceptBars = useCallback(
+    (indices: number[]) =>
+      update((d) => {
+        const reviewed = { ...d.reviewed };
+        for (const i of indices) {
+          const at = locateBar(d, i);
+          if (at) reviewed[at.id] = 'accepted';
+        }
+        return { ...d, reviewed };
+      }),
+    [update],
+  );
+
+  /** Have Claude read the lines holding these bars, and take its reading for just these bars.
+   *  Claude is asked once per line; the bars around the chosen ones give it context. */
+  const checkBars = useCallback(
+    async (indices: number[]) => {
+      const d = ref.current;
+      const byLine = new Map<number, { i: number; id: string }[]>();
+      for (const idx of indices) {
+        const at = locateBar(d, idx);
+        if (!at || d.checking?.includes(at.id)) continue;
+        byLine.set(at.sys.index, [...(byLine.get(at.sys.index) ?? []), { i: at.i, id: at.id }]);
+      }
+      if (!byLine.size) return;
+      const ids = [...byLine.values()].flat().map((b) => b.id);
+      const gen = d.generation;
+      update((cur) => ({ ...cur, checking: [...(cur.checking ?? []), ...ids] }));
+      const failed: string[] = [];
+      await Promise.all(
+        [...byLine.entries()].map(async ([line, bars]) => {
+          const sys = d.systems[line];
+          try {
+            const res = await requestLine(d.pages, sys, '/api/verify');
+            if (res.system.bars.length !== sys.bars.length) {
+              throw new Error(`Claude read ${res.system.bars.length} bars where there are ${sys.bars.length}`);
+            }
+            update((cur) => {
+              if (cur.generation !== gen) return cur;
+              const edits = { ...cur.edits };
+              const reviewed = { ...cur.reviewed };
+              for (const b of bars) {
+                edits[b.id] = res.system.bars[b.i];
+                reviewed[b.id] = 'claude';
+              }
+              return { ...cur, edits, reviewed };
+            });
+          } catch (e) {
+            failed.push(`line ${line + 1}: ${e instanceof Error ? e.message : String(e)}`);
+          } finally {
+            const done = new Set(bars.map((b) => b.id));
+            update((cur) => ({ ...cur, checking: (cur.checking ?? []).filter((id) => !done.has(id)) }));
+          }
+        }),
+      );
+      if (failed.length) setNotice(`Claude couldn't check ${failed.join('; ')}`);
+    },
+    [update],
+  );
 
   /** Bars with edits (that are in the document). */
   const editedBars = useMemo(() => score.bars.filter((b) => b.id && data.edits[b.id]).length, [score, data.edits]);
@@ -819,6 +912,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
       barChanges: d.sources.map((s) => s.barChanges),
       results: d.parse.map((p) => (p.status === 'done' ? p.result : null)),
       edits: d.edits,
+      reviewed: d.reviewed,
       tuning: d.tuning,
       ...extra,
     });
@@ -842,6 +936,8 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
     readNotes,
     edit,
     revertBar,
+    acceptBars,
+    checkBars,
     parsedSystem,
     editedSystem,
     setTuning,

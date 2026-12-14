@@ -53,10 +53,15 @@ export interface ProjectFileV2 {
   program?: number;
 }
 
+/** How a low-confidence bar was settled. */
+export type Reviewed = Record<string, 'accepted' | 'claude'>;
+
 export interface ProjectFileV3 extends Omit<ProjectFileV2, 'version' | 'edits'> {
   version: 3;
   /** User edits: each edited bar, keyed by its lasting ID. */
   edits: BarEdits;
+  /** Low-confidence bars the user accepted or had Claude check, by lasting ID. */
+  reviewed?: Reviewed;
 }
 
 export interface ProjectState {
@@ -71,6 +76,7 @@ export interface ProjectState {
   barChanges?: (BarChanges | undefined)[];
   results: (ParseResponse | null)[];
   edits: BarEdits;
+  reviewed?: Reviewed;
   /** From older projects: whole edited lines, by line index (turned into `edits` once the
    *  lines are known). */
   lineEdits?: Record<number, ParsedSystem>;
@@ -101,6 +107,7 @@ export async function encodeProject(state: ProjectState): Promise<string> {
     files,
     results: state.results,
     edits: state.edits,
+    ...(state.reviewed && Object.keys(state.reviewed).length > 0 && { reviewed: state.reviewed }),
     tuning: state.tuning,
     bpm: state.bpm,
     program: state.program,
@@ -130,7 +137,10 @@ export function decodeProject(json: string): ProjectState {
     barChanges: stored.map((f) => validBarChanges(f.barChanges)),
     results: Array.isArray(body.results) ? body.results : [],
     ...(body.version === 3
-      ? { edits: Object.fromEntries(Object.entries(body.edits ?? {}).filter(([, v]) => Array.isArray(v?.beats))) }
+      ? {
+          edits: Object.fromEntries(Object.entries(body.edits ?? {}).filter(([, v]) => Array.isArray(v?.beats))),
+          reviewed: Object.fromEntries(Object.entries(body.reviewed ?? {}).filter(([, v]) => v === 'accepted' || v === 'claude')),
+        }
       : { edits: {}, lineEdits: Object.fromEntries(Object.entries(body.edits ?? {}).map(([k, v]) => [Number(k), v])) }),
     tuning: body.version !== 1 && isValidTuning(body.tuning) ? body.tuning : undefined,
     bpm: body.bpm,

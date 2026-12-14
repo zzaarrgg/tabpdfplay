@@ -232,6 +232,9 @@ function barsFromLines(barXs: number[], left: number, right: number, spacing: nu
     const x1 = edges[i + 1];
     if (x1 - x0 >= spacing * 2) bars.push({ x0: Math.round(x0), x1: Math.round(x1) });
   }
+  // Guitar Pro style: a bar line closes the "TAB" clef at the start of the line. That box is
+  // too narrow to hold a bar (about 2.5 spacings), so it is not one.
+  if (bars.length > 1 && near(bars[0].x0, left) && bars[0].x1 - bars[0].x0 < spacing * 3.2) bars.shift();
   return bars;
 }
 

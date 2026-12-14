@@ -18,6 +18,10 @@ export interface ScoreBar {
   timeSignature: [number, number];
   /** Why this bar needs checking, if it does. */
   problem: string | null;
+  /** How sure the reader was (0-1), when it says. */
+  confidence?: number;
+  /** Read with low confidence and not yet accepted or checked; 'checking' while Claude reads it. */
+  review?: 'low' | 'checking';
   /** Section title starting at this bar (recordings and score files). */
   section?: string;
   /** This bar starts a new page (recordings and score files). */

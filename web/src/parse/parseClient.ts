@@ -22,25 +22,36 @@ export async function parseSystems(
     systems.map(async (s) => {
       onUpdate(s.index, { status: 'parsing' });
       try {
-        const page = pages.find((p) => p.index === s.page)!;
-        const scale = parseScale(s.spacing, s.bbox.w);
-        const image = await blobToBase64(await cropToBlob(page, s.bbox, scale));
-        const body: ParseRequest = { image, barCount: s.bars.length };
-        const res = await fetch('/api/parse', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-          signal,
-        });
-        const json = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-        if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
-        onUpdate(s.index, { status: 'done', result: json as ParseResponse });
+        onUpdate(s.index, { status: 'done', result: await readLine(pages, s, '/api/parse', signal) });
       } catch (e) {
         if (signal?.aborted) return;
         onUpdate(s.index, { status: 'error', error: e instanceof Error ? e.message : String(e) });
       }
     }),
   );
+}
+
+/** Send one line's crop to the server: `/api/parse` (the configured reader) or
+ *  `/api/verify` (Claude, for bars the user chose to check). */
+export async function readLine(
+  pages: Page[],
+  s: SystemRef,
+  endpoint: '/api/parse' | '/api/verify',
+  signal?: AbortSignal,
+): Promise<ParseResponse> {
+  const page = pages.find((p) => p.index === s.page)!;
+  const scale = parseScale(s.spacing, s.bbox.w);
+  const image = await blobToBase64(await cropToBlob(page, s.bbox, scale));
+  const body: ParseRequest = { image, barCount: s.bars.length };
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal,
+  });
+  const json = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+  if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
+  return json as ParseResponse;
 }
 
 async function blobToBase64(blob: Blob): Promise<string> {

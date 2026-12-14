@@ -53,6 +53,8 @@ export interface ParseResponse {
   problems: string[];
   /** Notes moved to the string their digits are printed on (see snapStrings). */
   fixes: string[];
+  /** 0-1 per bar, from readers that can tell how sure they are (the local reader). */
+  confidence?: number[];
   cached: boolean;
   backend: string;
   elapsedMs: number;

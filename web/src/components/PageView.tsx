@@ -21,12 +21,14 @@ interface Props {
   /** Range of bars selected (first and last index), if several are. */
   range?: [number, number];
   registerCursor?: (page: number, target: CursorTarget | null) => void;
+  /** A low-confidence bar's buttons: have Claude check it, or accept it as read. */
+  onReview?: (index: number, action: 'check' | 'accept') => void;
 }
 
 /** Displays one rasterised page with an SVG overlay in page-pixel coordinates.
  *  The overlay scales with the canvas, so everything drawn on it (layout, parsed notes,
  *  playback cursor) uses the same coordinates as layout detection. */
-export const PageView = memo(function PageView({ page, systems, bars, showLayout, showNotes, onBarClick, clickTitle, selected, range, registerCursor }: Props) {
+export const PageView = memo(function PageView({ page, systems, bars, showLayout, showNotes, onBarClick, clickTitle, selected, range, registerCursor, onReview }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const lineRef = useRef<SVGLineElement>(null);
@@ -80,6 +82,7 @@ export const PageView = memo(function PageView({ page, systems, bars, showLayout
                 </rect>
               )}
               {b.problem && <ProblemBar bar={b} system={s} />}
+              {b.review && <LowConfidenceBar bar={b} system={s} onReview={onReview} />}
               {showNotes && b.bar && <ParsedNotes bar={b} system={s} />}
               {range && b.index >= range[0] && b.index <= range[1] ? (
                 <SelectedBeat bar={b} system={s} beat={null} />
@@ -128,6 +131,66 @@ function SelectedBeat({ bar, system: s, beat }: { bar: ScoreBar; system: SystemR
       height={s.lines[5] - s.lines[0] + sp * 2.2}
       rx={sp * 0.3}
     />
+  );
+}
+
+/** Amber outline around a bar the reader was unsure of, with buttons above it to have
+ *  Claude check it or to accept it as read. */
+function LowConfidenceBar({
+  bar,
+  system: s,
+  onReview,
+}: {
+  bar: ScoreBar;
+  system: SystemRef;
+  onReview?: (index: number, action: 'check' | 'accept') => void;
+}) {
+  const sp = s.spacing;
+  const pad = sp * 0.35;
+  const h = sp * 1.1;
+  const y = s.lines[0] - sp * 2.6;
+  const checking = bar.review === 'checking';
+  const label = `Bar ${bar.bar?.number ?? bar.index + 1}`;
+  const button = (x: number, w: number, text: string, title: string, action: 'check' | 'accept') => (
+    <g
+      className="review-button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onReview?.(bar.index, action);
+      }}
+    >
+      <rect x={x} y={y} width={w} height={h} rx={h * 0.25} />
+      <text x={x + w / 2} y={y + h * 0.72} textAnchor="middle" fontSize={sp * 0.62}>
+        {text}
+      </text>
+      <title>{`${label}: ${title}`}</title>
+    </g>
+  );
+  return (
+    <g className="low-confidence">
+      <rect
+        className="outline"
+        x={bar.x0 + 3}
+        y={s.lines[0] - pad}
+        width={bar.x1 - bar.x0 - 6}
+        height={s.lines[5] - s.lines[0] + pad * 2}
+        rx={4}
+      >
+        <title>{`${label} was read with ${Math.round((bar.confidence ?? 0) * 100)}% confidence`}</title>
+      </rect>
+      {checking ? (
+        <text className="review-status" x={bar.x0 + 6} y={y + h * 0.72} fontSize={sp * 0.62}>
+          Claude is checking…
+        </text>
+      ) : (
+        onReview && (
+          <>
+            {button(bar.x0 + 4, sp * 4.2, 'Ask Claude', 'send this bar to Claude to check', 'check')}
+            {button(bar.x0 + 4 + sp * 4.5, sp * 3.2, 'Accept', 'keep it as read', 'accept')}
+          </>
+        )
+      )}
+    </g>
   );
 }
 
