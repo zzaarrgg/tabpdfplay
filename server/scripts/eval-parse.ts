@@ -7,6 +7,7 @@
  *   npm run eval:parse                 # all golden files, reusing cached parses
  *   npm run eval:parse -- --fresh      # ignore the cache
  *   npm run eval:parse -- s1-line2     # only golden files whose name contains this
+ *   npm run eval:parse -- --golden golden-scan   # another folder under samples/ (scripts/degrade-golden.py)
  */
 import 'dotenv/config';
 import fs from 'node:fs';
@@ -27,11 +28,11 @@ import {
 import { createParseService } from '../src/config.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const goldenDir = path.join(root, 'samples', 'golden');
-
 const args = process.argv.slice(2);
 const fresh = args.includes('--fresh');
-const filter = args.find((a) => !a.startsWith('--'));
+const goldenArg = args.indexOf('--golden');
+const goldenDir = path.join(root, 'samples', goldenArg >= 0 ? args[goldenArg + 1] : 'golden');
+const filter = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--golden');
 if (fresh) process.env.PARSE_CACHE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-cache-'));
 
 interface Golden {
@@ -64,6 +65,7 @@ const files = fs
 if (files.length === 0) throw new Error(`No golden files match "${filter}"`);
 
 const total: Score = { bars: [0, 0], rhythm: [0, 0], pitch: [0, 0], flags: [0, 0] };
+const times: number[] = [];
 
 for (const file of files) {
   const golden = JSON.parse(fs.readFileSync(path.join(goldenDir, file), 'utf8')) as Golden;
@@ -71,7 +73,15 @@ for (const file of files) {
   if (expected.errors.length) throw new Error(`${file}: ${expected.errors.join('; ')}`);
 
   const png = PNG.sync.read(fs.readFileSync(path.join(root, 'samples', golden.image)));
-  const sys = detectLayout(png)[golden.system];
+  // When the layout finder sees nothing (e.g. scans), fall back to the whole image, which for the
+  // degraded golden strips is one line: this scores the reader as if a scan front end had found it.
+  const found = detectLayout(png)[golden.system];
+  if (!found) console.log(`\n${file}: no tab staff found by the layout finder, sending the whole image`);
+  const sys = found ?? {
+    bbox: { x: 0, y: 0, w: png.width, h: png.height },
+    spacing: Number(process.env.EVAL_SPACING ?? 25),
+    bars: expected.system.bars,
+  };
   const crop = new PNG({ width: sys.bbox.w, height: sys.bbox.h });
   PNG.bitblt(png, crop, sys.bbox.x, sys.bbox.y, sys.bbox.w, sys.bbox.h, 0, 0);
   // Same enlargement the browser applies before sending a crop.
@@ -80,8 +90,17 @@ for (const file of files) {
   const scaled = Object.assign(new PNG({ width: pixels.width, height: pixels.height }), { data: Buffer.from(pixels.data) });
 
   console.log(`\n${file} (${scaled.width}x${scaled.height}, ${scale}x)`);
-  const res = await service.parse(PNG.sync.write(scaled), sys.bars.length);
+  let res;
+  try {
+    res = await service.parse(PNG.sync.write(scaled), sys.bars.length);
+  } catch (e) {
+    console.log(`  ✗ failed: ${(e as Error).message}`);
+    const s = compare(expected.system.bars, []);
+    for (const k of Object.keys(total) as (keyof Score)[]) total[k][1] += s[k][1];
+    continue;
+  }
   console.log(`  ${res.cached ? 'cached' : `${(res.elapsedMs / 1000).toFixed(1)}s`} via ${res.backend}`);
+  if (!res.cached) times.push(res.elapsedMs);
   for (const p of res.problems) console.log(`  ! ${p}`);
 
   const s = compare(expected.system.bars, res.system.bars);
@@ -93,6 +112,11 @@ for (const file of files) {
 }
 
 console.log(`\nTOTAL  ${summary(total)}`);
+if (times.length) {
+  const sorted = [...times].sort((a, b) => a - b);
+  const sec = (ms: number) => `${(ms / 1000).toFixed(2)}s`;
+  console.log(`SPEED  ${sec(times.reduce((a, b) => a + b, 0) / times.length)} a line on average, median ${sec(sorted[sorted.length >> 1])}, slowest ${sec(sorted[sorted.length - 1])} (${times.length} uncached lines)`);
+}
 
 // ---------------------------------------------------------------------------
 

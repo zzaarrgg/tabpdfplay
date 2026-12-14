@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { AnthropicApiBackend } from './backends/anthropicApi.ts';
 import { ClaudeCliBackend } from './backends/claudeCli.ts';
 import { LocalReaderBackend } from './backends/localReader.ts';
+import { LocalVlmBackend } from './backends/localVlm.ts';
 import type { ParseBackend } from './backends/types.ts';
 import { ParseService } from './parseService.ts';
 import { TranscribeService } from './transcribeService.ts';
@@ -25,8 +26,14 @@ export function createParseService(log?: (msg: string) => void, kind = process.e
     });
   } else if (kind === 'local') {
     backend = new LocalReaderBackend();
+  } else if (kind === 'local-vlm') {
+    backend = new LocalVlmBackend({
+      url: process.env.OLLAMA_URL || undefined,
+      model: process.env.VLM_MODEL || undefined,
+      think: process.env.VLM_THINK === '1',
+    });
   } else {
-    throw new Error(`Unknown PARSER "${kind}" (use local, claude-cli or api)`);
+    throw new Error(`Unknown PARSER "${kind}" (use local, local-vlm, claude-cli or api)`);
   }
 
   return new ParseService({
@@ -41,7 +48,7 @@ export function createParseService(log?: (msg: string) => void, kind = process.e
  *  if that is a Claude one, else VERIFY_PARSER (default claude-cli). */
 export function createVerifyService(log?: (msg: string) => void): ParseService {
   const main = process.env.PARSER ?? 'claude-cli';
-  return createParseService(log, main === 'local' ? (process.env.VERIFY_PARSER ?? 'claude-cli') : main);
+  return createParseService(log, main === 'local' || main === 'local-vlm' ? (process.env.VERIFY_PARSER ?? 'claude-cli') : main);
 }
 
 /** Build the audio/video transcription service (see server/transcribe). */

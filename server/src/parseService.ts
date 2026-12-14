@@ -39,6 +39,7 @@ export class ParseService {
     const key = createHash('sha256')
       .update(png)
       .update(`|${barCount}|${PROMPT_VERSION}`)
+      .update(this.opts.backend.cacheTag ? `|${this.opts.backend.cacheTag}` : '')
       .digest('hex');
     const cacheFile = path.join(this.opts.cacheDir, `${key}.json`);
 

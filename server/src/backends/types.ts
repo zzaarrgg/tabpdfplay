@@ -13,6 +13,8 @@ export interface ParseBackend {
   readonly name: string;
   /** True when the same image always gives the same answer, so retrying is pointless. */
   readonly deterministic?: boolean;
+  /** Added to the cache key so answers from different readers don't mix (Claude backends leave it out). */
+  readonly cacheTag?: string;
   /** Send one cropped system image (PNG) and return the model's JSON. */
   run(png: Buffer, userText: string, barCount?: number): Promise<BackendResult>;
 }
