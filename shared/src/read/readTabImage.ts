@@ -9,6 +9,7 @@
  *    string with no parenthesis; slides: a short diagonal stroke after a number
  *  - rhythm: under the staff, no stem = whole, a short stem = half, a full stem = quarter,
  *    and each flag or beam halves it; a dot to the right of the stem's foot adds a dot
+ *  - tuplets: a 3 or 6 in the gap of a bracket under the stems
  *  - rests: filled bars (whole/half) and taller glyphs (quarter/eighth) inside the staff
  *  - time signature (big stacked digits by the clef), tempo ("= 165" above), bar numbers
  *
@@ -44,6 +45,7 @@ interface NoteMark {
 }
 
 interface RestMark {
+  c: Component;
   x: number;
   duration: number;
   score: number;
@@ -159,6 +161,14 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
       if (rest) rests.push(rest);
     }
   }
+
+  // Words printed on the strings (BU, BD) pass for short rests, but a rest stands alone and
+  // in the middle of the staff.
+  const middle = (top + bottom) / 2;
+  const word = rests.filter(
+    (r) => r.duration >= 4 && (Math.abs(cy(r.c) - middle) > 1.25 * sp || rests.some((o) => o !== r && o.duration >= 4 && Math.abs(o.x - r.x) < 1.3 * sp)),
+  );
+  for (const r of word) rests.splice(rests.indexOf(r), 1);
 
   // Classify digits twice: against the font templates, then also against this image's own
   // confident digits, which adapts to the printed font (e.g. a 5 that looks like a 6).
@@ -332,6 +342,13 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
     log.push(`stem with no fret at x=${Math.round(x)}: read as a tied repeat of the chord before`);
   }
 
+  // Tuplets: a number in the gap of a bracket below the stems.
+  const tuplets = tupletSpans();
+  const tupletAt = (x: number) => {
+    const t = tuplets.find((t) => x >= t.x0 && x <= t.x1);
+    return t ? `t${t.n}` : '';
+  };
+
   // Palm mute: "P.M." with a dashed line above the staff covers the beats under it.
   const pmSpans = palmMuteSpans();
 
@@ -349,7 +366,7 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
       const pos = ((b.x - bar.x0) / span).toFixed(2);
       if (b.rest) {
         conf = Math.min(conf, b.rest.score);
-        return `${pos} ${b.rest.duration} R`;
+        return `${pos} ${b.rest.duration}${tupletAt(b.x)} R`;
       }
       const r = rhythm(b.x);
       conf = Math.min(conf, r.score, ...b.notes.map((n) => n.score));
@@ -357,7 +374,7 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
         .sort((p, q) => p.string - q.string)
         .map((n) => `${n.string}:${n.dead ? 'x' : n.fret}${n.tie ? 't' : ''}${n.legato && !n.slide ? 'h' : ''}${n.slide}`);
       const pm = pmSpans.some(([a, z]) => b.x >= a && b.x <= z) ? ' PM' : '';
-      return `${pos} ${r.duration}${'.'.repeat(r.dots)}${pm} ${ns.join(' ')}`;
+      return `${pos} ${r.duration}${'.'.repeat(r.dots)}${tupletAt(b.x)}${pm} ${ns.join(' ')}`;
     });
     bars.push({
       number: barNumber(bar.x0),
@@ -386,6 +403,23 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
       xs.push(x);
     }
     return xs;
+  }
+
+  function tupletSpans(): { n: number; x0: number; x1: number }[] {
+    const below = comps.filter((c) => c.y0 > bottom + 1.8 * sp && c.y1 < bottom + 5.5 * sp);
+    const halves = below.filter((c) => cw(c) > 0.3 * sp && ch(c) < 0.7 * sp && cw(c) > ch(c));
+    const spans: { n: number; x0: number; x1: number }[] = [];
+    for (const c of below) {
+      if (ch(c) < 0.45 * sp || ch(c) > 1.1 * sp || cw(c) < 0.2 * sp || cw(c) > 0.9 * sp) continue;
+      const level = halves.filter((b) => b !== c && b.y1 > c.y0 && b.y0 < c.y1);
+      const left = level.find((b) => b.x1 < c.x0 && c.x0 - b.x1 < 0.6 * sp);
+      const right = level.find((b) => b.x0 > c.x1 && b.x0 - c.x1 < 0.6 * sp);
+      if (!left || !right) continue;
+      const g = classify(c, labels, lum, w, '0123456789');
+      if (g.score < 0.5 || (g.glyph !== '3' && g.glyph !== '6')) continue;
+      spans.push({ n: Number(g.glyph), x0: left.x0 - 0.2 * sp, x1: right.x1 + 0.2 * sp });
+    }
+    return spans;
   }
 
   function palmMuteSpans(): [number, number][] {
@@ -531,9 +565,9 @@ function restGlyph(c: Component, sp: number, lines: number[]): RestMark | null {
   // Whole rest hangs from the second line; half rest sits on the third.
   if (fillRatio > 0.8 && gw > 0.5 * sp && gw < 1.1 * sp && gh > 0.15 * sp && gh < 0.6 * sp) {
     const hangs = Math.abs(c.y0 - lines[1]) < Math.abs(c.y1 - lines[2]);
-    return { x: cx(c), duration: hangs ? 1 : 2, score: 0.85 };
+    return { c, x: cx(c), duration: hangs ? 1 : 2, score: 0.85 };
   }
-  if (gh > 1.4 * sp && gh < 3 * sp && gw < 1.0 * sp) return { x: cx(c), duration: 4, score: 0.75 };
-  if (gh > 0.8 * sp && gh <= 1.4 * sp && gw < 0.9 * sp) return { x: cx(c), duration: 8, score: 0.75 };
+  if (gh > 1.4 * sp && gh < 3 * sp && gw < 1.0 * sp) return { c, x: cx(c), duration: 4, score: 0.75 };
+  if (gh > 0.8 * sp && gh <= 1.4 * sp && gw < 0.9 * sp) return { c, x: cx(c), duration: 8, score: 0.75 };
   return null;
 }

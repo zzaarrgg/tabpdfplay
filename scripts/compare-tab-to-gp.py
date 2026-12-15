@@ -193,7 +193,8 @@ def read_onsets(sys):
         start = t
         for text in beats:
             where, dur = text.split()[:2]
-            n = float(dur.rstrip("."))
+            dur, _, tuplet = dur.partition("t")
+            n = float(dur.rstrip(".")) * (1.5 if tuplet in ("3", "6") else 1)
             x = box["x0"] + float(where) * (box["x1"] - box["x0"])
             out.append(((x - left) / (right - left), t))
             t += 4 / n * (2 - 0.5 ** dur.count("."))
@@ -343,7 +344,7 @@ def main():
                     if b["kind"] == "grace":
                         continue
                     drawn[1] += 1
-                    ok = any(abs(box["x0"] + float(t.split()[0]) * (box["x1"] - box["x0"]) - b["x"]) < 0.02 * (box["x1"] - box["x0"]) + 6 and t.split()[1] == f"{b['dur']}{'.' * b['dots']}" for box, beats in zip(sys["boxes"], sys["bars"]) for t in beats)
+                    ok = any(abs(box["x0"] + float(t.split()[0]) * (box["x1"] - box["x0"]) - b["x"]) < 0.02 * (box["x1"] - box["x0"]) + 6 and t.split()[1] == f"{b['dur']}{'.' * b['dots']}{'t3' if b.get('triplet') else ''}" for box, beats in zip(sys["boxes"], sys["bars"]) for t in beats)
                     drawn[0] += ok
                     if opts.verbose and not ok:
                         print("     rhythm not read back:", pi + 1, si + 1, b)

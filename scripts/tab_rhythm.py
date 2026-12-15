@@ -7,6 +7,8 @@ notation. All sizes are in notation line spacings (ns).
 import cv2
 import numpy as np
 
+import tab_digits
+
 # Shapes seen on a notation staff that have no stem: rests by duration, accidentals and
 # brackets. 10 x 20 cells of ink density 0-9, with their (width, height) in line spacings.
 SHAPES = {
@@ -59,7 +61,7 @@ def level_staff(ink, tab, ceiling, ns):
     spacing) or None. Columns stay those of the page."""
     h, w = ink.shape
     x0, x1 = tab["x0"], tab["x1"]
-    y0, y1 = int(max(0, ceiling)), int(tab["y0"] - 0.8 * tab["spacing"])
+    y0, y1 = int(max(0, ceiling)), int(tab["y0"] - 0.45 * tab["spacing"])
     if y1 - y0 < 6 * ns:
         return None
     xs = np.clip(np.arange(w, dtype=np.float64), x0, x1)
@@ -68,6 +70,9 @@ def level_staff(ink, tab, ceiling, ns):
     mx = np.broadcast_to(np.arange(w, dtype=np.float32), (y1 - y0, w))
     band = cv2.remap(ink * 255, mx, (rows + curve.astype(np.float32)), cv2.INTER_LINEAR, borderValue=0)
     lines = cv2.morphologyEx(band, cv2.MORPH_OPEN, np.ones((1, odd(1.3 * ns)), np.uint8))
+    # A black title bar would do for all five lines.
+    solid = cv2.morphologyEx(cv2.morphologyEx(band, cv2.MORPH_CLOSE, np.ones((odd(0.4 * ns),) * 2, np.uint8)), cv2.MORPH_OPEN, np.ones((odd(1.3 * ns), odd(1.3 * ns)), np.uint8))
+    lines[solid > 127] = 0
 
     def comb(profile, g):
         n = len(profile) - int(round(4 * g))
@@ -76,10 +81,14 @@ def level_staff(ink, tab, ceiling, ns):
 
     soft = cv2.GaussianBlur(lines, (1, 5), 0).astype(np.float32) / 255
     profile = soft[:, x0:x1].mean(axis=1)
-    best = max(((float(c.max()), int(c.argmax()), g) for g in np.arange(0.93, 1.071, 0.01) * ns for c in [comb(profile, g)]), key=lambda b: b[0])
-    score, top, g = best
+    combs = [(g, comb(profile, g)) for g in np.arange(0.93, 1.071, 0.01) * ns]
+    score = max(float(c.max()) for _, c in combs)
     if score < 1.4:
         return None
+    # The lowest staff is the guitar's: one above it is for the voice or another part.
+    low = max(int(np.nonzero(c >= max(1.4, 0.5 * score))[0].max(initial=0)) for _, c in combs)
+    near = max(0, low - int(4.5 * ns))
+    top, g = max(((float(c[near : low + 1].max(initial=0)), near + int(c[near : low + 1].argmax()) if len(c) > near else 0, g) for g, c in combs), key=lambda b: b[0])[1:]
     # Follow the staff along the page.
     step, at, off = int(5 * ns), [], []
     for a in range(x0, x1 - step // 2, step):
@@ -159,6 +168,26 @@ def read_staff(img, top, g, x0, x1, bars):
     m, lab, ws, wc = cv2.connectedComponentsWithStats(1 - img, connectivity=4)
     holes = [(wc[i], ws[i]) for i in range(1, m) if 0.04 * g * g < ws[i][4] < 0.8 * g * g and ws[i][2] < 1.3 * g and ws[i][3] < 0.9 * g]
 
+    def tails_of(a, b, y, z, up, free):
+        """Beams and flags at the free end of a stem."""
+        tails = 0
+        reach = int(min(2.6 * g, max(0, free - 0.35 * g)))
+        for side in (-1, 1):
+            for off in (0.3, 0.45):
+                x = int(round(b + off * g if side > 0 else a - off * g))
+                if not 0 <= x < w or reach <= 0:
+                    continue
+                ya, yb = (max(0, y - int(0.4 * g)), y + reach) if up else (z - reach, min(h, z + int(0.4 * g)))
+                joined = bare[ya:yb, (a + b) // 2 : x + 1] if side > 0 else bare[ya:yb, x : (a + b) // 2]
+                count = 0
+                for s, e in runs_of(bare[ya:yb, x]):
+                    # A beam or flag reaches the stem; an accidental or another note does not.
+                    near = joined[max(0, s - int(0.3 * g)) : e + int(0.3 * g)]
+                    if e - s > 0.22 * g and (near.max(axis=0) > 0).all():
+                        count += 1 + (e - s > 0.85 * g) + (e - s > 1.6 * g)  # beams run together
+                tails = max(tails, count)
+        return tails
+
     events = []
     for a, b, y, z in stems:
         mine = [hd for hd in heads if hd[0] < b + 0.3 * g and hd[1] > a - 0.3 * g and hd[2] < z + 0.6 * g and hd[3] > y - 0.6 * g]
@@ -171,28 +200,14 @@ def read_staff(img, top, g, x0, x1, bars):
                 if sum(inside) > 0.09 * g * g:
                     open_ = True
                     mine.append((int(cx - 0.6 * g), int(cx + 0.6 * g), int(yy - 0.5 * g), int(yy + 0.5 * g)))
-        if not mine:
+        # Words and pictures further away have shapes like notes too.
+        if not mine or max(m[3] for m in mine) < top - 4.5 * g or min(m[2] for m in mine) > bottom + 6 * g:
             continue
         lo, hi = min(m[2] for m in mine), max(m[3] for m in mine)
         up = lo - y >= z - hi  # the stem's free end is at the top
         free = (lo - y) if up else (z - hi)
-        tails = 0
-        if not open_:
-            reach = int(min(2.6 * g, max(0, free - 0.35 * g)))
-            for side in (-1, 1):
-                for off in (0.3, 0.45):
-                    x = int(round(b + off * g if side > 0 else a - off * g))
-                    if not 0 <= x < w or reach <= 0:
-                        continue
-                    ya, yb = (max(0, y - int(0.4 * g)), y + reach) if up else (z - reach, min(h, z + int(0.4 * g)))
-                    joined = bare[ya:yb, (a + b) // 2 : x + 1] if side > 0 else bare[ya:yb, x : (a + b) // 2]
-                    count = 0
-                    for s, e in runs_of(bare[ya:yb, x]):
-                        # A beam or flag reaches the stem; an accidental or another note does not.
-                        near = joined[max(0, s - int(0.3 * g)) : e + int(0.3 * g)]
-                        if e - s > 0.22 * g and (near.max(axis=0) > 0).all():
-                            count += 1 + (e - s > 0.85 * g) + (e - s > 1.6 * g)  # beams run together
-                    tails = max(tails, count)
+        tails = tails_of(a, b, y, z, up, free)
+        open_ = open_ and not tails  # with a beam it is a muted chord: x heads enclose white too
         events.append({"x": (min(m[0] for m in mine) + max(m[1] for m in mine)) / 2, "stem": (a + b) / 2, "kind": "note", "dur": 2 if open_ else 4 * 2 ** min(tails, 3), "dots": 0, "score": 0.9 if free > 1.2 * g else 0.6, "heads": mine, "up": up, "tall": z - y, "box": (a, b, y, z)})
 
     # One event per stem position: accidentals and second voices make doubles.
@@ -242,26 +257,47 @@ def read_staff(img, top, g, x0, x1, bars):
     events.sort(key=lambda e: e["x"])
     # One whole note can show as several holes (a staff line through it, a chord).
     events = [e for k, e in enumerate(events) if not (e["dur"] == 1 and e["kind"] == "note" and any(o["kind"] == "note" and abs(o["x"] - e["x"]) < 1.2 * g for o in events[:k]))]
-    for a, b in triplet_spans(st[1:n], g):
-        group = [e for e in events if a - 0.8 * g < e["x"] < b + 0.8 * g]
-        if 2 <= len(group) <= 4:
+    marks = triplet_marks(bare, lab, st, g, x0 + 3.2 * g, top - 7 * g, bottom + 5 * g)
+    for k, (a, b, number) in enumerate(marks):
+        if number:
+            group = [e for e in events if a - 0.8 * g < e["x"] < b + 0.8 * g]
+        else:  # no bracket: the three short notes it is in the middle of
+            threes = [events[i : i + 3] for i in range(len(events) - 2) if all(e["dur"] >= 8 for e in events[i : i + 3])]
+            group = min(threes, key=lambda v: abs(v[0]["x"] + v[2]["x"] - a - b), default=[])
+            if group and abs(group[0]["x"] + group[2]["x"] - a - b) > 1.6 * g:
+                group = []
+        if 2 <= len(group) <= 6 and not any(e.get("triplet") for e in group):
             for e in group:
-                e["triplet"] = True
+                e["triplet"] = (k, number or 3)
     return events, bare
 
 
-def triplet_spans(parts, g):
-    """x ranges under a bracket with a number in its gap: |-- 3 --|"""
-    thin = [p for p in parts if 1.2 * g < p[2] < 8 * g and 0.5 * g < p[3] < 1.4 * g and p[4] < 0.3 * p[2] * p[3] + 0.15 * g * p[2]]
+# The slanted 3 that Guitar World prints at a beam, often with no bracket.
+THREE = "00000111000000111110000000011100000000110000000011000000011100000001100000011100000011110000001111000000011100000000111000000011100000000110000000011000000011000000001100111001100011111100000111100000"
+
+
+def triplet_marks(bare, lab, st, g, left, y0, y1):
+    """Printed 3s and 6s: [(x0, x1, number)] with the ends of the bracket the number stands
+    in, |-- 3 --|, or number 0 and the sides of the 3 itself if it has none."""
+    boxes = [tuple(int(v) for v in p[:4]) for p in st[1:]]
+    ink = [int(p[4]) for p in st[1:]]
+    halves = [b for b, n in zip(boxes, ink) if 0.4 * g < b[2] < 10 * g and b[3] < 2.5 * g and n < 0.4 * g * b[2]]
+    shape = np.array([int(c) for c in THREE], np.float32).reshape(20, 10)
     out = []
-    for l in thin:
-        for r in thin:
-            gap = r[0] - (l[0] + l[2])
-            if not (0.5 * g < gap < 2.5 * g and abs(l[1] + l[3] / 2 - r[1] - r[3] / 2) < 0.6 * g and 0.6 < l[2] / r[2] < 1.7):
-                continue
-            mid = l[1] + l[3] / 2
-            if any(p[0] >= l[0] + l[2] and p[0] + p[2] <= r[0] and 0.6 * g < p[3] < 1.8 * g and p[2] > 0.3 * g and abs(p[1] + p[3] / 2 - mid) < 0.8 * g for p in parts):
-                out.append((l[0], r[0] + r[2]))
+    for i, (x, y, w, h) in enumerate(boxes, 1):
+        if not (0.6 * g < h < 1.8 * g and 0.3 * g < w < 1.4 * g and x > left and y0 < y + h / 2 < y1):
+            continue
+        near = [b for b in halves if b[1] < y + h and b[1] + b[3] > y]
+        before = max((b for b in near if 0 < x - b[0] - b[2] < 1.3 * g), key=lambda b: b[0], default=None)
+        after = min((b for b in near if 0 < b[0] - x - w < 1.3 * g), key=lambda b: b[0], default=None)
+        crop = (lab[y : y + h, x : x + w] == i).astype(np.float32)
+        slanted = np.corrcoef(cv2.resize(crop, (10, 20), interpolation=cv2.INTER_AREA).ravel(), shape.ravel())[0, 1] > 0.68
+        if before and after and 0.4 < before[2] / after[2] < 2.5:
+            glyph, sure = ("3", 1.0) if slanted else tab_digits.read(tab_digits.look((255 - bare * 255).astype(np.uint8), [(x, y, x + w, y + h, 0)], h / 0.7))[0]
+            if glyph in "36" and sure > 0.6:
+                out.append((before[0], after[0] + after[2], int(glyph)))
+        elif slanted:
+            out.append((x, x + w, 0))
     return out
 
 
@@ -311,7 +347,8 @@ def tab_beats(band, ys, sp, x0, x1):
             digits.append((k, int(x), int(x + w)))
     numbers = []
     for k, a, b in sorted(digits):
-        if numbers and numbers[-1]["string"] == k and a - numbers[-1]["x1"] < 0.22 * sp:
+        last = numbers[-1] if numbers else None
+        if last and last["string"] == k and (a - last["x1"] < 0.22 * sp or a - last["x1"] < 0.45 * sp and last["x1"] - last["x0"] < 0.6 * sp and (a + b - last["x0"] - last["x1"]) / 2 < tab_digits.ONE * sp):
             numbers[-1]["x1"] = b
         else:
             numbers.append({"string": k, "x0": a, "x1": b})
@@ -393,7 +430,7 @@ def settle(events, length, end):
     cost, how = best
     if how[0] == "triplet":
         for e in events[how[1] : how[2]]:
-            e["triplet"] = True
+            e["triplet"] = (-1, 3)
     else:
         for e, (d, dots) in zip(events, how[1]):
             e["dur"], e["dots"] = d, dots
@@ -537,7 +574,21 @@ def draw(out, rows, sp, X, bars, length):
         for k in range(dots):
             out[foot - u(0.3) : foot - u(0.3) + 7, x + u(0.82) : x + u(0.82) + 7] = 0
 
+    def bracket(group, number):
+        a, b = (int(round(X(e.get("at", e["x"])))) for e in (group[0], group[-1]))
+        a, b = a - u(0.35), b + u(0.35)
+        glyph = tab_digits.type_of(str(number), u(0.7))
+        h, w = glyph.shape
+        y, x = foot + u(0.45), (a + b - w) // 2
+        np.minimum(out[y : y + h, x : x + w], glyph, out=out[y : y + h, x : x + w])
+        mid = y + h // 2
+        for c, d, end in ((a, x - u(0.25), a), (x + w + u(0.25), b, b - 2)):
+            out[mid - 1 : mid + 2, c:d] = 0
+            out[mid - u(0.25) : mid, end : end + 3] = 0
+
     for bar in bars:
+        for mark in dict.fromkeys(e["triplet"] for e in bar["events"] if e.get("triplet")):
+            bracket([e for e in bar["events"] if e.get("triplet") == mark], mark[1])
         for e in sorted([*bar["events"], *({**g, "kind": "grace"} for g in bar["grace"])], key=lambda e: e["x"]):
             if e["kind"] == "rest":
                 last = None

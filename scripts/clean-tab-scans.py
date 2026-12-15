@@ -684,7 +684,7 @@ def clean_page(grey, opts):
         a, b = (int(round((ys[-1] - upper + k * s["spacing"]) * scale)) for k in (0.5, 1.3))
         cuts.append(a + int((small[a:b] < 200).sum(axis=1).argmin()))
     cuts.sort()
-    room = int(3.3 * opts.spacing)
+    room = int(4.5 * opts.spacing)
     small = np.insert(small, np.repeat(np.array(cuts, int), room), 255, axis=0)
     raw = np.insert(raw, np.repeat(np.array(cuts, int), room), 255, axis=0)
     down = lambda y: y + room * sum(c < y for c in cuts)
