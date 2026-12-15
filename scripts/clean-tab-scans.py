@@ -216,8 +216,18 @@ def group_staves(lines):
                 if size in (4, 5, 6):
                     starts = [lines[k].x0 for k in chain]
                     ends = [lines[k].x1 for k in chain]
+                    if size == 6 and len(chain) == 6:
+                        # A string crowded with frets is cut short; the outer ones show the
+                        # staff's width, and that a ledger line or beam was not added.
+                        most = sorted(range(6), key=lambda k: starts[k] - ends[k])[:5]
+                        if 0 in most and 5 in most:
+                            starts, ends = [starts[k] for k in most], [ends[k] for k in most]
                     ragged = (np.ptp(starts) + np.ptp(ends)) / max(1, max(ends) - min(starts))
-                    options.append((ragged > 0.1, -size, inferred, ragged, chain[:], spacing))
+                    # Full lines left out between its own: every other line of the notation.
+                    width = np.median([lines[k].x1 - lines[k].x0 for k in chain])
+                    passed = [k for k in range(chain[0], chain[-1]) if k not in chain and lines[k].x1 - lines[k].x0 > 0.9 * width]
+                    if len(passed) < 2:
+                        options.append((ragged > 0.1, -size, inferred, ragged, chain[:], spacing))
                 chain.pop()
                 if inferred and gap(a, lines[chain[-1]]) / (len(chain) - 1) < 1.1 * spacing:
                     inferred = 0

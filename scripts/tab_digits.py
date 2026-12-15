@@ -28,7 +28,17 @@ def find(clean, rows, x0, x1, sp):
     top = max(0, top)
     n, _, stats, _ = cv2.connectedComponentsWithStats((clean[top:bot] < 200).astype(np.uint8), connectivity=8)
     parts = [[] for _ in rows]
+    blobs = []
     for x, y, w, h, area in stats[1:n].tolist():
+        # Two digits that touch: cut where there is least ink.
+        if 1.1 * sp < w < 1.8 * sp and 0.55 * sp < h < 0.95 * sp:
+            ink = (clean[top + y : top + y + h, x : x + w] < 200).sum(axis=0)
+            k = int(0.35 * w) + int(ink[int(0.35 * w) : int(0.65 * w)].argmin())
+            if ink[k] < 0.4 * h:
+                blobs += [(x, y, k, h, area / 2), (x + k, y, w - k, h, area / 2)]
+                continue
+        blobs.append((x, y, w, h, area))
+    for x, y, w, h, area in blobs:
         a, b = y + top, y + top + h
         j = int(np.argmin([abs((a + b) / 2 - r) for r in rows]))
         if x < x0 or x + w > x1 or area < 6 or w > 1.1 * sp or a < rows[j] - 0.6 * sp or b > rows[j] + 0.6 * sp:

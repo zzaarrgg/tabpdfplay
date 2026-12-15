@@ -553,6 +553,8 @@ def draw(out, rows, sp, X, bars, length):
                 wide = max(X(f["x1"]) - X(f["x0"]) for f in last["frets"]) / 2 + u(0.2)
                 if any((staff[rows[f["string"]] - u(0.3) : rows[f["string"]] + u(0.3), max(0, int(x - wide)) : int(x + wide)] < 128).any() for f in last["frets"]):
                     continue  # a fret is printed there, so this is no held note
+                # Brackets on all the strings would stand in one column and pass for a bar line.
+                bow = 0.24 if len(last["frets"]) < 6 else 0.36
                 for f in last["frets"]:
                     a, b = int(X(f["x0"])) - 1, int(np.ceil(X(f["x1"]))) + 2
                     y, half = rows[f["string"]], u(0.45)
@@ -563,7 +565,7 @@ def draw(out, rows, sp, X, bars, length):
                         continue
                     np.minimum(place, np.where(patch < 200, patch, 255), out=place)
                     for side, edge in ((-1, at - u(0.1)), (1, at + b - a + u(0.1) - 1)):
-                        cv2.ellipse(out, (edge - side * u(0.12), y), (u(0.24), u(0.55)), 0, *((120, 240) if side < 0 else (-60, 60)), 0, 3)
+                        cv2.ellipse(out, (edge - side * u(bow / 2), y), (u(bow), u(0.55)), 0, *((120, 240) if side < 0 else (-60, 60)), 0, 3)
             stem(x, e["dur"], e["dots"])
 
 
