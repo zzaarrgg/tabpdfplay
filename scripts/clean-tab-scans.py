@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pymupdf>=1.24", "opencv-python-headless>=4.9", "numpy>=1.26"]
+# dependencies = ["pymupdf>=1.24", "opencv-python-headless>=4.9", "numpy>=1.26", "onnxruntime>=1.20"]
 # ///
 """Retouch scanned magazine tab so machine readers can read it.
 
@@ -16,6 +16,8 @@ are only read. For every page it
   4. removes notation, chord boxes, photos and solid graphics; keeps tab, lyrics and text;
   5. flattens each tab staff, lifts the frets off the string lines, and redraws strings and
      bar lines in light grey so only the frets are black;
+     Frets that a small network reads for certain in the scan are set in clean type
+     (tab_digits.py; --no-digits leaves them as printed);
   6. adds a small blank clef box left of each staff, so frets right at its start are read;
   7. crops to the content and scales every page to the same string spacing;
   8. draws the rhythm under each tab staff the way Guitar Pro does (--no-rhythm leaves it out).
@@ -34,6 +36,7 @@ import cv2
 import numpy as np
 import pymupdf
 
+import tab_digits
 import tab_rhythm
 
 OUT = Path("D:/Teaching Tabs/processed magazine scans")
@@ -541,7 +544,7 @@ def clean_page(grey, opts):
     tabs = [s for s in staves if s["kind"] in ("guitar", "bass")]
     info = {"angle": round(angle, 2), "notation": sum(s["kind"] == "notation" for s in staves), "staves": []}
     if not tabs:
-        return None, {**info, "reasons": ["no tab staff found"]}
+        return None, None, {**info, "reasons": ["no tab staff found"]}
     for s in staves:
         if s["kind"] == "unknown":
             reasons.append(f"a {s['n']}-line staff at {s['y0'] / h:.0%} of the page could not be identified; left as it was")
@@ -558,6 +561,8 @@ def clean_page(grey, opts):
     W = w + clef
     page = np.zeros((h, W), np.uint8)
     page[:, clef:] = kept * base
+    raw = np.full((h, W), 255, np.uint8)  # the scan itself, in the same place, to check against
+    raw[:, clef:] = flat
     drawings, rhythms, digits = [], [], []
     for k, s in enumerate(tabs):
         ssp = s["spacing"]
@@ -567,6 +572,7 @@ def clean_page(grey, opts):
         y1 = min(h, y1)
         band = straighten((kept * base) * 255, s, y0, y1, w, 0)
         band = (band > 127).astype(np.uint8)
+        raw[y0:y1, clef:] = straighten(flat, s, y0, y1, w, 255)
         ys = [s["y0"] + j * (s["y1"] - s["y0"]) / (s["n"] - 1) - y0 for j in range(s["n"])]
         off = max(abs(float(np.mean(l.y(np.linspace(s["x0"], s["x1"], 9)) - s["top"].y(np.linspace(s["x0"], s["x1"], 9)))) / ssp % 1 - 0.5) for l in s["ls"])
         band, bars = lift_strings(band, ys, s["x0"], s["x1"], s["thick"], ssp, opts.slack)
@@ -600,7 +606,7 @@ def clean_page(grey, opts):
     right = min(W, max(int(xs_.max()), max(s["x1"] for s in tabs) + clef) + m)
     upper = max(0, int(ys_.min()) - m)
     lower = min(h, int(ys_.max()) + m)
-    page = page[upper:lower, left:right]
+    page, raw = page[upper:lower, left:right], raw[upper:lower, left:right]
 
     stretch = opts.stretch or (float(np.clip(DIGIT / np.median(digits), 0.95, STRETCH)) if len(digits) >= 15 else STRETCH)
     info["stretch"] = round(stretch, 3)
@@ -608,6 +614,7 @@ def clean_page(grey, opts):
     size = (int(round(page.shape[1] * across)), int(round(page.shape[0] * scale)))
     small = cv2.resize(255 - page * 255, size, interpolation=cv2.INTER_AREA).astype(np.float32)
     small = np.clip((small - 128) * opts.contrast + 128 - opts.bolder, 0, 255)
+    raw = cv2.resize(raw, size, interpolation=cv2.INTER_AREA)
 
     # Make room under each tab staff for its rhythm.
     cuts = []
@@ -618,6 +625,7 @@ def clean_page(grey, opts):
     cuts.sort()
     room = int(3.3 * opts.spacing)
     small = np.insert(small, np.repeat(np.array(cuts, int), room), 255, axis=0)
+    raw = np.insert(raw, np.repeat(np.array(cuts, int), room), 255, axis=0)
     down = lambda y: y + room * sum(c < y for c in cuts)
     length = tab_rhythm.bar_length([b for r in rhythms for b in r])
 
@@ -638,6 +646,13 @@ def clean_page(grey, opts):
             (tw, th), _ = cv2.getTextSize(letter, cv2.FONT_HERSHEY_SIMPLEX, fs, 2)
             cv2.putText(out, letter, (int(xa + 1.2 * s["spacing"] * scale - tw / 2), int(rows[0] + pos * (rows[-1] - rows[0]) + th / 2)), cv2.FONT_HERSHEY_SIMPLEX, fs, 90, 2, cv2.LINE_AA)
         info["staves"].append({"kind": s["kind"], "lines": rows, "x0": xa, "x1": xb, "start": int(round(X(s["x0"]))), "bars": len(bars)})
+    small = small.astype(np.uint8)
+    for staff in info["staves"] if opts.digits else []:
+        got = tab_digits.redraw(small, raw, staff["lines"], staff["start"], staff["x1"], opts.spacing, opts.digits)
+        staff["digits"] = got
+        doubtful = sum(g["sure"] < tab_digits.SURE for g in got)
+        if doubtful:
+            reasons.append(f"tab staff {info['staves'].index(staff) + 1}: {doubtful} frets or signs could not be read for certain and are left as printed")
     out = np.minimum(out, small).astype(np.uint8)
     for k, (s, _, _) in enumerate(drawings if opts.rhythm else []):
         staff = info["staves"][k]
@@ -653,7 +668,7 @@ def clean_page(grey, opts):
             if which:
                 reasons.append(f"tab staff {k + 1}, bar {', '.join(which)}: rhythm {text}")
     info["bar_ticks"] = length
-    return out, {**info, "reasons": reasons}
+    return out, raw, {**info, "reasons": reasons}
 
 
 def do_page(src, i, opts):
@@ -678,8 +693,10 @@ def main():
     ap.add_argument("pdf", nargs="+", type=Path)
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--pages", help="e.g. 1-3,7")
-    ap.add_argument("--debug", type=Path, help="also write each cleaned page here as PNG")
+    ap.add_argument("--debug", type=Path, help="also write each cleaned page here as PNG, and the uncleaned scan in the same place (p<output page>-scan.png)")
     ap.add_argument("--no-rhythm", dest="rhythm", action="store_false")
+    ap.add_argument("--digits", type=Path, default=tab_digits.MODEL, help="the network that reads the frets")
+    ap.add_argument("--no-digits", dest="digits", action="store_const", const=None, help="leave the frets as printed, only retouched")
     ap.add_argument("--spacing", type=float, default=SPACING)
     ap.add_argument("--contrast", type=float, default=2.0)
     ap.add_argument("--bolder", type=float, default=-125, help="below 0 thins the strokes, which opens up 5s and 9s")
@@ -695,7 +712,7 @@ def main():
         todo = list(pages_of(opts.pages, len(doc)))
         with ProcessPoolExecutor(min(6, len(todo) or 1)) as pool:
             done = list(pool.map(do_page, repeat(src), todo, repeat(opts)))
-        for i, (img, info) in zip(todo, done):
+        for i, (img, raw, info) in zip(todo, done):
             info = {"page": i + 1, **info}
             if img is not None:
                 png = cv2.imencode(".png", img)[1].tobytes()
@@ -705,6 +722,7 @@ def main():
                 if opts.debug:
                     opts.debug.mkdir(parents=True, exist_ok=True)
                     (opts.debug / f"p{i + 1:02d}.png").write_bytes(png)
+                    cv2.imencode(".png", raw)[1].tofile(str(opts.debug / f"p{len(out):02d}-scan.png"))
             report.append(info)
             kinds = [s["kind"] for s in info["staves"]]
             print(f"page {i + 1}: {kinds.count('guitar')} guitar + {kinds.count('bass')} bass tab staves, turned {info['angle']:+.2f} deg" + "".join(f"\n   CHECK: {r}" for r in info["reasons"]), flush=True)

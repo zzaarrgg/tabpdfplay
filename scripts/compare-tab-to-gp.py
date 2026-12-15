@@ -272,6 +272,7 @@ def main():
     ap.add_argument("--report", type=Path)
     ap.add_argument("--checked", type=Path)
     ap.add_argument("--keep", type=Path, help="keep the page images and the readings here")
+    ap.add_argument("--misses", type=Path, help="write every beat that is not the same here, for sort-tab-misses.py")
     ap.add_argument("--verbose", action="store_true")
     opts = ap.parse_args()
     doc = pymupdf.open(opts.pdf)
@@ -295,6 +296,7 @@ def main():
     tracks = gp_tracks(opts.gp)
     count = {}
     flags, rows, staves_found, low = [], [], 0, 0
+    misses = []
     gaps, bar_sums, drawn = [], [], np.zeros(2, int)  # rhythm
     places_of = []
 
@@ -356,6 +358,10 @@ def main():
                     after = ti + 1
                 elif k == 0:
                     after = next((t for _, t, _ in path if t is not None), 0)
+                if v in ("variation", "different", "extra"):
+                    gp = track["beats"][ti] if ti is not None else None
+                    misses.append({"page": pi + 1, "line": si + 1, "x": where[qi][0], "verdict": v, "read": where[qi][1], "mag": name(q[qi]), "gp": name(gp[0]) if gp else None, "track": track["name"],
+                                   "bar": (gp or track["beats"][min(after, len(track["beats"]) - 1)])[1], "flagged": False, "lost": fit < 0.5, "lines": here["lines"], "spacing": sys["spacing"]})
                 if v not in ("different", "extra") or fit < 0.5:
                     continue
                 at = ti if ti is not None else after
@@ -363,6 +369,7 @@ def main():
                 if all(judge(q[qi], b) == "different" for b in beside):
                     gp = track["beats"][min(at, len(track["beats"]) - 1)]
                     flags.append({**here, "x": where[qi][0], "mag": q[qi], "gp": gp[0] if ti is not None else None, "bar": gp[1], "text": where[qi][1]})
+                    misses[-1]["flagged"] = True
             same = sum(v == "same" for *_, v in path)
             bars = [track["beats"][t][1] for _, t, _ in path if t is not None]
             line = f"page {pi + 1} line {si + 1}: {same}/{len(q)} beats the same, fits {track['name']} bars {min(bars)}-{max(bars)}" if bars else f"page {pi + 1} line {si + 1}: no match"
@@ -410,6 +417,8 @@ def main():
     print(f"flagged: {sum('mag' in f for f in flags)} beats and {sum('fit' in f for f in flags)} whole lines")
     for f in flags:
         print("  page", f["page"] + 1, describe(f))
+    if opts.misses:
+        opts.misses.write_text(json.dumps(misses))
     if opts.report:
         write_report(opts, flags, rhythm)
 
