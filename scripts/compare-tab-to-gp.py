@@ -394,7 +394,7 @@ def main():
             print(f"{kind}: {total} beats read, {c['same'] / total:.1%} same pitch, {(c['same'] + c['variation']) / total:.1%} same or a variation of the chord; {c}")
     rhythm = []
     if gaps:
-        ratio = max((0.5, 1, 2), key=lambda r: sum(abs(a - r * b) < 0.01 for a, b, *_ in gaps))
+        ratio = max((0.5, 1, 1.5, 2), key=lambda r: sum(abs(a - r * b) < 0.01 for a, b, *_ in gaps))
         off = [(g, p) for g, p in zip(gaps, places_of) if abs(g[0] - ratio * g[1]) >= 0.01]
         good = len(gaps) - len(off)
         print(f"rhythm against Guitar Pro: {good}/{len(gaps)} gaps between beats the same ({good / len(gaps):.1%}); its note values are {1 / ratio:g}x the printed ones")

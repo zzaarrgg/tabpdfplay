@@ -28,6 +28,7 @@ Doubtful pages are listed on screen and in <out>/review/<song>.json, with the re
 
 import argparse
 import json
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from itertools import repeat
 from pathlib import Path
@@ -237,10 +238,31 @@ def group_staves(lines):
         used |= set(chain)
         ls = [lines[k] for k in chain]
         staves.append({"n": -neg, "spacing": spacing, "inferred": inferred, "ls": ls})
+    # A tab staff whose top or bottom string is in pieces, cut up by frets, has five lines so far.
+    tab = [s["spacing"] for s in staves if s["n"] == 6 and not s["inferred"]]
+    tab = np.median([x for x in tab if x >= 0.75 * max(tab)]) if tab else 0
+    for s in staves:
+        if s["n"] != 5 or s["inferred"] or abs(s["spacing"] - tab) > 0.1 * tab:
+            continue
+        found = []
+        for edge, side in ((s["ls"][0], -1), (s["ls"][-1], 1)):
+            parts = [(k, g * side) for k, l in enumerate(lines) if k not in used and (g := gap(edge, l)) is not None and abs(g * side - s["spacing"]) < 0.14 * s["spacing"]]
+            wide = [lines[k].x1 - lines[k].x0 for k, _ in parts]
+            if sum(wide) > 0.5 * (edge.x1 - edge.x0):
+                fit = np.array(edge.fit, float)
+                fit[-1] += side * np.average([g for _, g in parts], weights=wide)
+                found.append((sum(wide), side, Line(edge.x0, edge.x1, fit, edge.thick), [k for k, _ in parts]))
+        if found:
+            _, side, line, parts = max(found, key=lambda f: f[0])
+            used |= set(parts)
+            s["n"], s["ls"] = 6, [line] + s["ls"] if side < 0 else s["ls"] + [line]
     for s in staves:
         ls = s["ls"]
-        s["x0"] = int(np.median([l.x0 for l in ls]))
-        s["x1"] = int(np.median([l.x1 for l in ls]))
+        # Frets close to an end cut strings short there: two that reach further are enough.
+        s["x0"], s["x1"] = int(np.median([l.x0 for l in ls])), int(np.median([l.x1 for l in ls]))
+        x0, x1 = sorted(l.x0 for l in ls)[1], sorted(l.x1 for l in ls)[-2]
+        s["x0"] = int(x0) if s["x0"] - x0 > 2 * s["spacing"] else s["x0"]
+        s["x1"] = int(x1) if x1 - s["x1"] > 2 * s["spacing"] else s["x1"]
         s["top"], s["bot"] = ls[0], ls[-1]
         mid = (s["x0"] + s["x1"]) / 2
         s["y0"], s["y1"] = float(ls[0].y(mid)), float(ls[-1].y(mid))
@@ -499,7 +521,24 @@ def lift_strings(ink, ys, x0, x1, thick, sp, slack):
         # Close pinholes that leaves in such strokes.
         mended = cv2.morphologyEx(band, cv2.MORPH_CLOSE, np.ones((1, odd(0.1 * sp)), np.uint8))
         band |= mended & before
-    return ink, bars
+    return ink, sorted(bars + dashed_bars(ink, ys, sp))
+
+
+def dashed_bars(ink, ys, sp):
+    """Bar lines of music in free time, printed as a column of dashes; taken out of `ink`."""
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    dashes = [k for k in range(1, n) if stats[k][2] <= 0.28 * sp and 0.1 * sp < stats[k][3] < 0.75 * sp and ys[0] - 0.5 * sp < stats[k][1] < ys[-1]]
+    middle = lambda k: stats[k][0] + stats[k][2] / 2
+    bars, used = [], set()
+    for k in sorted(dashes, key=lambda k: stats[k][1]):
+        column = [d for d in dashes if d not in used and abs(middle(d) - middle(k)) < 0.12 * sp]
+        tops = sorted(stats[d][1] for d in column)
+        if len(column) < len(ys) - 1 or tops[0] > ys[0] + 0.4 * sp or tops[-1] < ys[-1] - 1.3 * sp or max(np.diff(tops)) > 1.2 * sp:
+            continue
+        used |= set(column)
+        bars.append((int(min(stats[d][0] for d in column)), int(max(stats[d][0] + stats[d][2] for d in column))))
+        ink[np.isin(labels, column)] = 0
+    return bars
 
 
 def drop_specks(ink, ys, sp):
@@ -527,7 +566,19 @@ def clef_letters(ink, ys, x0, sp):
     top, bot = int(ys[0] - 0.3 * sp), int(ys[-1] + 0.3 * sp)
     n, _, stats, _ = cv2.connectedComponentsWithStats(ink[top:bot, x0 : x0 + int(2.2 * sp)], connectivity=8)
     tall = [s for s in stats[1:n] if s[3] > 0.45 * sp and s[0] < 1.1 * sp]
-    return int(max(s[0] + s[2] for s in tall)) + 2 if len(tall) >= 2 else 0
+    if len(tall) >= 2:
+        return int(max(s[0] + s[2] for s in tall)) + 2
+    # A clef further in, with the name of each string right after it (for another tuning).
+    n, _, stats, _ = cv2.connectedComponentsWithStats(ink[top:bot, x0 : x0 + int(5.5 * sp)], connectivity=8)
+    tall = [s for s in stats[1:n] if s[3] > 0.98 * sp and 0.5 * sp < s[2] < 1.5 * sp and s[0] < 2.5 * sp]
+    if len(tall) < 2:
+        return 0
+    end = int(max(s[0] + s[2] for s in tall))
+    names = [s for s in stats[1:n] if 0.5 * sp < s[3] < 0.98 * sp and s[0] >= end and s[0] + s[2] / 2 < end + 2 * sp]
+    on = {int(np.argmin([abs(top + s[1] + s[3] / 2 - y) for y in ys])) for s in names}
+    if len(on) == len(ys) and np.ptp([s[0] + s[2] / 2 for s in names]) < 0.4 * sp:
+        end = int(max(s[0] + s[2] for s in names))
+    return end + 2
 
 
 # --- The page -----------------------------------------------------------------------
@@ -637,7 +688,9 @@ def clean_page(grey, opts):
     small = np.insert(small, np.repeat(np.array(cuts, int), room), 255, axis=0)
     raw = np.insert(raw, np.repeat(np.array(cuts, int), room), 255, axis=0)
     down = lambda y: y + room * sum(c < y for c in cuts)
-    length = tab_rhythm.bar_length([b for r in rhythms for b in r])
+    all_bars = [b for r in rhythms for b in r]
+    length = opts.beats * tab_rhythm.WHOLE / 4 if opts.beats else tab_rhythm.bar_length(all_bars)
+    full = sum(len(b["events"]) > 1 and sum(tab_rhythm.ticks(e) for e in b["events"]) == length for b in all_bars)
 
     out = np.full(small.shape, 255, np.uint8)
     for k, (s, ys, bars) in enumerate(drawings):
@@ -677,7 +730,7 @@ def clean_page(grey, opts):
             which = [str(n + 1) for n, b in enumerate(bars) if b["how"] == how]
             if which:
                 reasons.append(f"tab staff {k + 1}, bar {', '.join(which)}: rhythm {text}")
-    info["bar_ticks"] = length
+    info["bar_ticks"], info["full_bars"] = float(length), full
     return out, raw, {**info, "reasons": reasons}
 
 
@@ -712,6 +765,7 @@ def main():
     ap.add_argument("--bolder", type=float, default=-125, help="below 0 thins the strokes, which opens up 5s and 9s")
     ap.add_argument("--stretch", type=float, help="widen the page by this; default: by the width of its digits")
     ap.add_argument("--slack", type=float, default=SLACK, help="higher (0.8) if 3s are read as 9s: string lines left inside the digits")
+    ap.add_argument("--beats", type=float, help="quarter notes in a bar; default: what most bars of the song add up to")
     ap.add_argument("--line-grey", type=int, default=LINE_GREY)
     opts = ap.parse_args()
     for src in opts.pdf:
@@ -722,6 +776,16 @@ def main():
         todo = list(pages_of(opts.pages, len(doc)))
         with ProcessPoolExecutor(min(6, len(todo) or 1)) as pool:
             done = list(pool.map(do_page, repeat(src), todo, repeat(opts)))
+            votes = Counter()
+            for *_, info in done:
+                votes[info.get("bar_ticks")] += info.get("full_bars", 0)
+            if opts.rhythm and not opts.beats and sum(votes.values()):
+                # A page of hard rhythm can settle on a wrong bar length: hold it to the song's.
+                length = votes.most_common(1)[0][0]
+                again = [k for k, (*_, info) in enumerate(done) if info.get("bar_ticks") not in (None, length)]
+                held = argparse.Namespace(**{**vars(opts), "beats": length * 4 / tab_rhythm.WHOLE})
+                for k, page in zip(again, pool.map(do_page, repeat(src), [todo[k] for k in again], repeat(held))):
+                    done[k] = page
         for i, (img, raw, info) in zip(todo, done):
             info = {"page": i + 1, **info}
             if img is not None:
