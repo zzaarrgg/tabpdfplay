@@ -40,8 +40,10 @@ OUT = Path("D:/Teaching Tabs/processed magazine scans")
 DPI = 600  # working resolution
 APP_SCALE = 2  # web/src/ingest/loadFile.ts PDF_SCALE
 SPACING = 32  # string spacing in the output, px
-STRETCH = 1.2  # widens the page: magazines use narrow digits, the reader expects normal ones
+STRETCH = 1.2  # the most a page is widened: Guitar World's digits are narrow, the reader expects wider
+DIGIT = 0.665  # width to height of a digit in the output; Total Guitar's are about right as printed
 SLACK = 0.3  # how much thicker than the string line (in its thicknesses) a stroke must be to stay
+FAINT = 30  # how much darker than the paper beside it a faint staff line must be
 LINE_GREY = 212  # lighter than the reader's ink level (200), darker than its layout level (235)
 
 
@@ -66,6 +68,13 @@ def flatten_paper(grey):
 def ink_level(flat):
     level, _ = cv2.threshold(flat[::2, ::2], 0, 255, cv2.THRESH_OTSU)
     return float(np.clip(level, 110, 170))
+
+
+def line_ink(flat, level):
+    """Ink for finding staff lines: also lines printed or scanned too faintly for `level`,
+    as long as they are darker than the paper just above and below them."""
+    faint = cv2.morphologyEx(flat, cv2.MORPH_BLACKHAT, np.ones((15, 1), np.uint8)) > FAINT
+    return ((flat < level) | faint).astype(np.uint8)
 
 
 def long_lines(ink, length):
@@ -123,7 +132,34 @@ def find_lines(ink):
             off = np.abs(np.polyval(fit, cols / 1000) - ys)
             keep = off < max(2, 2.5 * np.median(off))
         out.append(Line(x, x + cw, fit, float(np.median(count[cols]))))
-    return out
+    return join_lines(out)
+
+
+def join_lines(lines, gap=240, off=5):
+    """Put together the parts of a line that is broken, e.g. by frets close together."""
+    lines = sorted(lines, key=lambda l: l.x0)
+    i = 0
+    while i < len(lines):
+        a = lines[i]
+        for b in lines[i + 1 :]:
+            if not -20 < b.x0 - a.x1 < gap:
+                continue
+            # Run both on, straight, to the middle of the gap.
+            mid, reach = (a.x1 + b.x0) / 2, 500
+            xa, xb = np.linspace(max(a.x0, a.x1 - reach), a.x1, 9), np.linspace(b.x0, min(b.x1, b.x0 + reach), 9)
+            meet = [np.polyval(np.polyfit(xs - mid, l.y(xs), 1), 0) for l, xs in ((a, xa), (b, xb))]
+            if abs(meet[0] - meet[1]) > off:
+                continue
+            xs = np.concatenate([np.arange(l.x0, l.x1, 20) for l in (a, b)])
+            ys = np.concatenate([l.y(np.arange(l.x0, l.x1, 20)) for l in (a, b)])
+            parts = a.x1 - a.x0, b.x1 - b.x0
+            fit = np.polyfit((xs - a.x0) / 1000, ys, 3 if b.x1 - a.x0 > 1200 else 1)
+            lines[i] = Line(a.x0, b.x1, fit, float(np.average([a.thick, b.thick], weights=parts)))
+            lines.remove(b)
+            break
+        else:
+            i += 1
+    return lines
 
 
 def group_staves(lines):
@@ -214,7 +250,8 @@ def name_staves(staves):
         if s["n"] == 6:
             s["kind"] = "guitar"
         elif s["n"] == 4:
-            s["kind"] = "bass" if wide else "unknown"
+            alike = notation and abs(s["spacing"] - notation) < 0.12 * notation  # its fifth line was not found
+            s["kind"] = "bass" if wide else "notation" if alike else "unknown"
         else:
             s["kind"] = "unknown" if tab and s["spacing"] > 0.82 * tab and tab > 1.2 * notation else "notation"
     return staves
@@ -366,6 +403,28 @@ def straighten(img, s, y0, y1, width, fill):
     return cv2.remap(img, mx, src.astype(np.float32), cv2.INTER_LINEAR, borderValue=fill)
 
 
+def even_width(ink, a, b, ys, thick):
+    """Share of the rows between the strings where the ink at columns a..b is about as wide
+    as it usually is there."""
+    widths = []
+    for y in range(len(ink)):
+        if min(abs(y - yl) for yl in ys) <= thick + 1:
+            continue
+        row = np.flatnonzero(ink[y, a:b])
+        if not len(row):
+            widths.append(0)
+            continue
+        l = r = a + int(row[len(row) // 2])
+        while l > 0 and ink[y, l - 1]:
+            l -= 1
+        while r + 1 < ink.shape[1] and ink[y, r + 1]:
+            r += 1
+        widths.append(r - l + 1)
+    widths = np.array(widths)
+    usual = np.median(widths)
+    return float(((widths > 0) & (np.abs(widths - usual) <= max(3, 0.3 * usual))).mean()) if usual else 0.0
+
+
 def lift_strings(ink, ys, x0, x1, thick, sp, slack):
     """Take the string lines out of the ink, leaving whatever crosses them. Returns the
     ink without strings and bar lines, and the bar lines as (x0, x1) column ranges."""
@@ -386,6 +445,9 @@ def lift_strings(ink, ys, x0, x1, thick, sp, slack):
                 x += 1
             bars.append((a, x))
         x += 1
+    # A chord on all the strings can be inked from top to bottom too, but a bar line is as
+    # wide between the strings as anywhere, while digits come and go.
+    bars = [(a, b) for a, b in bars if min(abs(a - x0), abs(b - x1)) < 0.5 * sp or even_width(ink[top : bot + 1], a, b, [y - top for y in ys], thick) > 0.75]
     for a, b in bars:
         # The line at the left end runs on towards the notation.
         more = int(sp) if abs(a - x0) < 0.5 * sp else 4
@@ -437,6 +499,16 @@ def drop_specks(ink, ys, sp):
     return keep[labels].astype(np.uint8)
 
 
+def digit_widths(ink, ys, sp):
+    """Width to height of what looks like single digits on the strings."""
+    n, _, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    return [
+        w / h
+        for _, y, w, h, _ in stats[1:n]
+        if min(abs(y + h / 2 - yl) for yl in ys) < 0.15 * sp and 0.5 * sp < h < 0.98 * sp and 0.5 * h < w < h
+    ]
+
+
 def clef_letters(ink, ys, x0, sp):
     """Columns taken by a printed TAB clef at the start of the staff, or 0."""
     top, bot = int(ys[0] - 0.3 * sp), int(ys[-1] + 0.3 * sp)
@@ -465,7 +537,7 @@ def clean_page(grey, opts):
     ink = (flat < level).astype(np.uint8)
     h, w = ink.shape
 
-    staves = name_staves(group_staves(find_lines(ink)))
+    staves = name_staves(group_staves(find_lines(line_ink(flat, level))))
     tabs = [s for s in staves if s["kind"] in ("guitar", "bass")]
     info = {"angle": round(angle, 2), "notation": sum(s["kind"] == "notation" for s in staves), "staves": []}
     if not tabs:
@@ -486,7 +558,7 @@ def clean_page(grey, opts):
     W = w + clef
     page = np.zeros((h, W), np.uint8)
     page[:, clef:] = kept * base
-    drawings, rhythms = [], []
+    drawings, rhythms, digits = [], [], []
     for k, s in enumerate(tabs):
         ssp = s["spacing"]
         # Room above for bends; never into the staff before it.
@@ -499,6 +571,7 @@ def clean_page(grey, opts):
         off = max(abs(float(np.mean(l.y(np.linspace(s["x0"], s["x1"], 9)) - s["top"].y(np.linspace(s["x0"], s["x1"], 9)))) / ssp % 1 - 0.5) for l in s["ls"])
         band, bars = lift_strings(band, ys, s["x0"], s["x1"], s["thick"], ssp, opts.slack)
         band = drop_specks(band, ys, ssp)
+        digits += digit_widths(band, ys, ssp)
         cut = clef_letters(band, ys, s["x0"], ssp)
         if cut:
             band[int(max(0, ys[0] - 0.3 * ssp)) : int(ys[-1] + 0.3 * ssp), : s["x0"] + cut] = 0
@@ -529,7 +602,9 @@ def clean_page(grey, opts):
     lower = min(h, int(ys_.max()) + m)
     page = page[upper:lower, left:right]
 
-    across = scale * opts.stretch
+    stretch = opts.stretch or (float(np.clip(DIGIT / np.median(digits), 0.95, STRETCH)) if len(digits) >= 15 else STRETCH)
+    info["stretch"] = round(stretch, 3)
+    across = scale * stretch
     size = (int(round(page.shape[1] * across)), int(round(page.shape[0] * scale)))
     small = cv2.resize(255 - page * 255, size, interpolation=cv2.INTER_AREA).astype(np.float32)
     small = np.clip((small - 128) * opts.contrast + 128 - opts.bolder, 0, 255)
@@ -608,8 +683,8 @@ def main():
     ap.add_argument("--spacing", type=float, default=SPACING)
     ap.add_argument("--contrast", type=float, default=2.0)
     ap.add_argument("--bolder", type=float, default=-125, help="below 0 thins the strokes, which opens up 5s and 9s")
-    ap.add_argument("--stretch", type=float, default=STRETCH)
-    ap.add_argument("--slack", type=float, default=SLACK)
+    ap.add_argument("--stretch", type=float, help="widen the page by this; default: by the width of its digits")
+    ap.add_argument("--slack", type=float, default=SLACK, help="higher (0.8) if 3s are read as 9s: string lines left inside the digits")
     ap.add_argument("--line-grey", type=int, default=LINE_GREY)
     opts = ap.parse_args()
     for src in opts.pdf:
@@ -637,7 +712,7 @@ def main():
         if len(out):
             out.save(target, deflate=True, garbage=3)
             print(f"-> {target}")
-        (opts.out / "review" / f"{src.stem}.json").write_text(json.dumps({"source": str(src), "pages": report}, indent=1))
+        (opts.out / "review" / f"{src.stem}.json").write_text(json.dumps({"source": str(src), "settings": {k: getattr(opts, k) for k in ("spacing", "contrast", "bolder", "stretch", "slack", "line_grey")}, "pages": report}, indent=1))
 
 
 if __name__ == "__main__":

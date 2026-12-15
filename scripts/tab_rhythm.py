@@ -550,6 +550,9 @@ def draw(out, rows, sp, X, bars, length):
             if e["frets"]:
                 last = e
             elif last:
+                wide = max(X(f["x1"]) - X(f["x0"]) for f in last["frets"]) / 2 + u(0.2)
+                if any((staff[rows[f["string"]] - u(0.3) : rows[f["string"]] + u(0.3), max(0, int(x - wide)) : int(x + wide)] < 128).any() for f in last["frets"]):
+                    continue  # a fret is printed there, so this is no held note
                 for f in last["frets"]:
                     a, b = int(X(f["x0"])) - 1, int(np.ceil(X(f["x1"]))) + 2
                     y, half = rows[f["string"]], u(0.45)
@@ -567,6 +570,8 @@ def draw(out, rows, sp, X, bars, length):
 def rest(out, x, rows, sp, dur):
     u = lambda v: int(round(v * sp))
     mid = (rows[0] + rows[-1]) // 2
+    if (out[rows[0] - u(0.4) : rows[-1] + u(0.4), x - u(0.3) : x + u(0.3) + 1] < 128).any():
+        return  # never over a fret
     if dur in (1, 2):
         y = rows[1] if dur == 1 else rows[2] - u(0.36)
         out[y : y + u(0.36) + 1, x - u(0.44) : x + u(0.44)] = 0

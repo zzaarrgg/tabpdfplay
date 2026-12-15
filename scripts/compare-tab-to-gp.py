@@ -95,7 +95,7 @@ def gp_tracks(path):
                 ps = {tuning[n.string - 1] + n.value + t.offset for n in b.notes if n.type != guitarpro.NoteType.tie and n.type != guitarpro.NoteType.dead}
                 if ps:
                     beats.append((frozenset(ps), m.header.number, b.start / 960))
-        out.append({"name": t.name, "bass": len(tuning) < 6, "beats": beats})
+        out.append({"name": t.name, "bass": len(tuning) < 6, "tuning": tuning, "beats": beats})
     return out
 
 
@@ -213,6 +213,42 @@ def score_rhythm(path, times, beats):
     return out
 
 
+def strikes(notes, tuning, width, spacing):
+    """Beats struck: [(pitches, place 0-1, the notes)]. Notes one above the other are one
+    beat. (n) is a held note shown again: not struck, so not compared; nor are dead notes."""
+    out, group = [], []
+    for n in [*sorted(notes), None]:
+        if group and (n is None or (n[0] - group[0][0]) * width > 0.5 * spacing):
+            ps = frozenset(tuning[s - 1] + f for _, s, f, held in group if f is not None and not held)
+            if ps:
+                out.append((ps, group[0][0], " ".join(f"{s}:{f}" for _, s, f, _ in group)))
+            group = []
+        group.append(n)
+    return out
+
+
+def pick_tuning(lines, tracks, bass):
+    """Magazine tab of a detuned instrument gives its own frets: use the Guitar Pro file's
+    tuning for the whole song if that fits clearly better than standard tuning."""
+    standard = BASS if bass else GUITAR
+    tracks = [t for t in tracks if t["bass"] == bass and t["beats"]]
+    options = [standard]
+    for t in tracks:
+        own = (t["tuning"] + standard[len(t["tuning"]) :])[:6]
+        if own not in options:
+            options.append(own)
+    if len(options) == 1 or not lines:
+        return standard
+
+    def cost(tuning):
+        beats = [[b[0] for b in strikes(notes, tuning, width, spacing)] for notes, width, spacing in lines]
+        return sum(min(align(q, [b[0] for b in t["beats"]])[0] for t in tracks) for q in beats if q)
+
+    costs = [cost(o) for o in options]
+    best = int(np.argmin(costs))
+    return options[best] if costs[best] < 0.8 * costs[0] else standard
+
+
 def score_reading(read, want):
     """(right, wrong fret, missed, not there) for one line."""
     left = [n for n in want if n[2] is not None]
@@ -261,31 +297,32 @@ def main():
     flags, rows, staves_found, low = [], [], 0, 0
     gaps, bar_sums, drawn = [], [], np.zeros(2, int)  # rhythm
     places_of = []
+
+    def is_bass(pi, sys):
+        staves = next((p["staves"] for p in side if p.get("out_page") == pi + 1), [])
+        return any(abs(s["lines"][0] - sys["lines"][0]) < 10 and s["kind"] == "bass" for s in staves)
+
+    tunings = {}
+    for bass in (False, True):
+        lines = [(read_notes(sys), sys["boxes"][-1]["x1"] - sys["boxes"][0]["x0"], sys["spacing"]) for pi, systems in enumerate(pages) for sys in systems if is_bass(pi, sys) == bass]
+        tunings[bass] = pick_tuning(lines, tracks, bass)
+        if tunings[bass] != (BASS if bass else GUITAR):
+            print(f"{'bass' if bass else 'guitar'}: frets taken in the Guitar Pro file's tuning, {' '.join(name([p]) for p in tunings[bass][: 4 if bass else 6][::-1])} (low to high)")
     for pi, systems in enumerate(pages):
         staves = next((p["staves"] for p in side if p.get("out_page") == pi + 1), [])
         staves_found += len(systems)
         for si, sys in enumerate(systems):
             near = [s for s in staves if abs(s["lines"][0] - sys["lines"][0]) < 10]
             bass = bool(near and near[0]["kind"] == "bass")
-            tuning = BASS if bass else GUITAR
+            tuning = tunings[bass]
             notes = read_notes(sys)
             if has_checked:
                 want = checked.pop((pi + 1, si + 1), [])
                 tally += score_reading(notes, want)
                 notes = want
             left, right = sys["boxes"][0]["x0"], sys["boxes"][-1]["x1"]
-            # Notes one above the other are one beat. (n) is a held note shown again: not
-            # struck, so not compared; nor are dead notes.
-            q, where = [], []
-            group = []
-            for n in [*sorted(notes), None]:
-                if group and (n is None or (n[0] - group[0][0]) * (right - left) > 0.5 * sys["spacing"]):
-                    ps = frozenset(tuning[s - 1] + f for _, s, f, held in group if f is not None and not held)
-                    if ps:
-                        q.append(ps)
-                        where.append((left + group[0][0] * (right - left), " ".join(f"{s}:{f}" for _, s, f, _ in group)))
-                    group = []
-                group.append(n)
+            struck = strikes(notes, tuning, right - left, sys["spacing"])
+            q, where = [b[0] for b in struck], [(left + b[1] * (right - left), b[2]) for b in struck]
             low += sum(c < 0.7 for c in sys["confidence"])
             if not q:
                 continue
