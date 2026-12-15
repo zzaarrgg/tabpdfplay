@@ -11,11 +11,14 @@ Takes PDFs that hold one song each and writes one cleaned PDF of the same name. 
 are only read. For every page it
   1. evens out the paper (yellowing, shadows, show-through) and straightens the page;
   2. finds the staves: 6 lines = guitar tab, 4 wide-spaced lines = bass tab, 5 = notation;
-  3. removes notation, chord boxes, photos and solid graphics; keeps tab, lyrics and text;
-  4. flattens each tab staff, lifts the frets off the string lines, and redraws strings and
+  3. reads the rhythm and rests from the notation above each tab staff (tab_rhythm.py), checks
+     that every bar adds up, and falls back to the spacing of the frets without notation;
+  4. removes notation, chord boxes, photos and solid graphics; keeps tab, lyrics and text;
+  5. flattens each tab staff, lifts the frets off the string lines, and redraws strings and
      bar lines in light grey so only the frets are black;
-  5. adds a small blank clef box left of each staff, so frets right at its start are read;
-  6. crops to the content and scales every page to the same string spacing.
+  6. adds a small blank clef box left of each staff, so frets right at its start are read;
+  7. crops to the content and scales every page to the same string spacing;
+  8. draws the rhythm under each tab staff the way Guitar Pro does (--no-rhythm leaves it out).
 
 The page size is set so that the app, which draws PDFs at 2x, gets the pixels 1:1.
 Doubtful pages are listed on screen and in <out>/review/<song>.json, with the reasons.
@@ -30,6 +33,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pymupdf
+
+import tab_rhythm
 
 OUT = Path("D:/Teaching Tabs/processed magazine scans")
 DPI = 600  # working resolution
@@ -481,7 +486,7 @@ def clean_page(grey, opts):
     W = w + clef
     page = np.zeros((h, W), np.uint8)
     page[:, clef:] = kept * base
-    drawings = []
+    drawings, rhythms = [], []
     for k, s in enumerate(tabs):
         ssp = s["spacing"]
         # Room above for bends; never into the staff before it.
@@ -499,6 +504,11 @@ def clean_page(grey, opts):
             band[int(max(0, ys[0] - 0.3 * ssp)) : int(ys[-1] + 0.3 * ssp), : s["x0"] + cut] = 0
         if not band.any():
             reasons.append(f"tab staff {k + 1} has no frets after cleaning; compare it with the original")
+        ceiling = max([0, s["y0"] - 30 * ns, *(o["y1"] + 0.3 * o["spacing"] for o in tabs if o["y1"] < s["y0"] and o["x0"] < s["x1"] and o["x1"] > s["x0"])])
+        found = tab_rhythm.level_staff(ink, s, ceiling, ns) if opts.rhythm else None
+        rhythms.append(tab_rhythm.read_rhythm(found, band, ys, s, bars, ns)[0] if opts.rhythm else [])
+        if opts.rhythm and found is None:
+            reasons.append(f"tab staff {k + 1}: no notation found above it; rhythm guessed from the spacing")
         page[y0:y1, clef:][:, max(0, s["x0"] - int(ssp)) : s["x1"] + int(ssp)] = band[:, max(0, s["x0"] - int(ssp)) : s["x1"] + int(ssp)]
         drawings.append((s, [y + y0 for y in ys], bars))
         if s["inferred"]:
@@ -524,11 +534,23 @@ def clean_page(grey, opts):
     small = cv2.resize(255 - page * 255, size, interpolation=cv2.INTER_AREA).astype(np.float32)
     small = np.clip((small - 128) * opts.contrast + 128 - opts.bolder, 0, 255)
 
+    # Make room under each tab staff for its rhythm.
+    cuts = []
+    for s, ys, _ in drawings if opts.rhythm else []:
+        # In the first blank row under the staff, so words there are not cut in two.
+        a, b = (int(round((ys[-1] - upper + k * s["spacing"]) * scale)) for k in (0.5, 1.3))
+        cuts.append(a + int((small[a:b] < 200).sum(axis=1).argmin()))
+    cuts.sort()
+    room = int(3.3 * opts.spacing)
+    small = np.insert(small, np.repeat(np.array(cuts, int), room), 255, axis=0)
+    down = lambda y: y + room * sum(c < y for c in cuts)
+    length = tab_rhythm.bar_length([b for r in rhythms for b in r])
+
     out = np.full(small.shape, 255, np.uint8)
-    for s, ys, bars in drawings:
+    for k, (s, ys, bars) in enumerate(drawings):
         X = lambda x: (x + clef - left) * across
         xa, xb = int(round(X(s["x0"]) - 2.5 * s["spacing"] * scale)), int(round(X(s["x1"])))
-        rows = [int(round((y - upper) * scale)) for y in ys]
+        rows = [down(int(round((y - upper) * scale))) for y in ys]
         for r in rows:
             out[r, max(0, xa) : xb + 1] = opts.line_grey
         edges = {int(round(X(s["x0"]))): 1, max(0, xa): 1}
@@ -542,6 +564,20 @@ def clean_page(grey, opts):
             cv2.putText(out, letter, (int(xa + 1.2 * s["spacing"] * scale - tw / 2), int(rows[0] + pos * (rows[-1] - rows[0]) + th / 2)), cv2.FONT_HERSHEY_SIMPLEX, fs, 90, 2, cv2.LINE_AA)
         info["staves"].append({"kind": s["kind"], "lines": rows, "x0": xa, "x1": xb, "start": int(round(X(s["x0"]))), "bars": len(bars)})
     out = np.minimum(out, small).astype(np.uint8)
+    for k, (s, _, _) in enumerate(drawings if opts.rhythm else []):
+        staff = info["staves"][k]
+        X = lambda x: (x + clef - left) * across
+        bars = [tab_rhythm.finish(b, length) for b in rhythms[k]]
+        # The stretch between the clef and a repeat sign right after it is no bar.
+        if bars[0]["how"] == "empty" and bars[0]["span"][1] - bars[0]["span"][0] < 9 * ns and len(bars) > 1:
+            bars = bars[1:]
+        tab_rhythm.draw(out, staff["lines"], s["spacing"] * scale, X, bars, length)
+        staff["rhythm"] = tab_rhythm.describe(bars, X)
+        for how, text in (("corrected", "did not add up and was corrected"), ("spacing", "was guessed from the spacing"), ("unsettled", "does not add up"), ("empty", "could not be read, so a rest is drawn")):
+            which = [str(n + 1) for n, b in enumerate(bars) if b["how"] == how]
+            if which:
+                reasons.append(f"tab staff {k + 1}, bar {', '.join(which)}: rhythm {text}")
+    info["bar_ticks"] = length
     return out, {**info, "reasons": reasons}
 
 
@@ -568,6 +604,7 @@ def main():
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--pages", help="e.g. 1-3,7")
     ap.add_argument("--debug", type=Path, help="also write each cleaned page here as PNG")
+    ap.add_argument("--no-rhythm", dest="rhythm", action="store_false")
     ap.add_argument("--spacing", type=float, default=SPACING)
     ap.add_argument("--contrast", type=float, default=2.0)
     ap.add_argument("--bolder", type=float, default=-125, help="below 0 thins the strokes, which opens up 5s and 9s")

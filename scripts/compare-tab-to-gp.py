@@ -16,7 +16,12 @@ because a magazine prints repeats once and moves between guitar parts. Then, bea
 A different or extra beat is flagged unless the Guitar Pro beat next to it is the same or a
 variation: then only the number of strums differs. Beats that only the Guitar Pro file has are
 counted. A line where under half the beats fit any passage is flagged as a whole. The report
-is the cleaned PDF with the flags boxed in red, and first pages that list them.
+is the cleaned PDF with the flags boxed in red (rhythm: underlined in blue), and first pages
+that list them.
+
+Rhythm is scored on the time from one beat to the next, so that a tied or a shortened note
+does not count as a difference. A Guitar Pro file may be written at half or double the note
+values (a half-time feel); the ratio that fits best is found first.
 
 With --checked <file.json> (frets checked by eye: page, line, and for each note its string,
 fret and place along the line) it also scores the reader against that file, and compares the
@@ -85,11 +90,11 @@ def gp_tracks(path):
         tuning = [s.value for s in t.strings]
         beats = []
         for m in t.measures:
-            for b in (b for v in m.voices for b in v.beats):
+            for b in sorted((b for v in m.voices for b in v.beats), key=lambda b: b.start):
                 # A tied note is not struck again, and the magazine does not print it.
                 ps = {tuning[n.string - 1] + n.value + t.offset for n in b.notes if n.type != guitarpro.NoteType.tie and n.type != guitarpro.NoteType.dead}
                 if ps:
-                    beats.append((frozenset(ps), m.header.number))
+                    beats.append((frozenset(ps), m.header.number, b.start / 960))
         out.append({"name": t.name, "bass": len(tuning) < 6, "beats": beats})
     return out
 
@@ -139,7 +144,12 @@ def render(doc, side, folder):
                 sp = (y[-1] - y[0]) / 3
                 low = int(y[-1] + 2 * sp)
                 x0, x1 = max(0, s["x0"]), s["x1"]
-                img[int(y[-1] + 0.55 * sp) : int(low + 0.6 * sp)] = 255
+                a, size = int(y[-1] + 0.55 * sp), int(2.7 * sp)
+                rhythm = img[a : a + size].copy() if s.get("rhythm") else None
+                img[a : int(low + 0.6 * sp)] = 255
+                if rhythm is not None:  # moved down to stay under the staff
+                    b = a + int(2 * sp)
+                    img[b : b + size] = rhythm[: len(img[b : b + size])]
                 for r in (int(y[-1] + sp), low):
                     img[r, x0 : x1 + 1] = 212
                 bars = (img[y[0] : y[-1] + 1] < 235).mean(axis=0) > 0.97
@@ -174,14 +184,43 @@ def read_notes(sys):
     return out
 
 
+def read_onsets(sys):
+    """Where each struck beat of a line falls in time, as read: [(place 0-1, quarter notes
+    from the start of the line)], and for each bar its length in quarter notes."""
+    left, right = sys["boxes"][0]["x0"], sys["boxes"][-1]["x1"]
+    out, sums, t = [], [], 0.0
+    for box, beats in zip(sys["boxes"], sys["bars"]):
+        start = t
+        for text in beats:
+            where, dur = text.split()[:2]
+            n = float(dur.rstrip("."))
+            x = box["x0"] + float(where) * (box["x1"] - box["x0"])
+            out.append(((x - left) / (right - left), t))
+            t += 4 / n * (2 - 0.5 ** dur.count("."))
+        sums.append(t - start)
+    return out, sums
+
+
+def score_rhythm(path, times, beats):
+    """[(gap read, gap in the Guitar Pro file, beat read, Guitar Pro bar)] for neighbouring
+    beats matched one to one, in quarter notes."""
+    out = []
+    for (q0, t0, v0), (q1, t1, v1) in zip(path, path[1:]):
+        if None in (q0, t0, q1, t1) or "different" in (v0, v1) or q1 != q0 + 1 or t1 != t0 + 1:
+            continue
+        if times[q0] is not None and times[q1] is not None:
+            out.append((times[q1] - times[q0], beats[t1][2] - beats[t0][2], q0, beats[t0][1]))
+    return out
+
+
 def score_reading(read, want):
     """(right, wrong fret, missed, not there) for one line."""
     left = [n for n in want if n[2] is not None]
     right = wrong = extra = 0
-    for x, s, f, _ in sorted(read, key=lambda n: n[0]):
+    for x, s, f, held in sorted(read, key=lambda n: n[0]):
         near = [n for n in left if n[1] == s and abs(n[0] - x) < 0.0085]
         if not near:
-            extra += 1
+            extra += not held  # held notes are drawn again by the cleaner
             continue
         n = min(near, key=lambda n: abs(n[0] - x))
         left.remove(n)
@@ -220,6 +259,8 @@ def main():
     tracks = gp_tracks(opts.gp)
     count = {}
     flags, rows, staves_found, low = [], [], 0, 0
+    gaps, bar_sums, drawn = [], [], np.zeros(2, int)  # rhythm
+    places_of = []
     for pi, systems in enumerate(pages):
         staves = next((p["staves"] for p in side if p.get("out_page") == pi + 1), [])
         staves_found += len(systems)
@@ -251,6 +292,22 @@ def main():
             fits = [(*align(q, [b[0] for b in t["beats"]]), t) for t in tracks if t["bass"] == bass]
             cost, path, track = min(fits, key=lambda f: f[0])
             kind = "bass" if bass else "guitar"
+            onsets, sums = read_onsets(sys)
+            places = [(w[0] - left) / (right - left) for w in where]
+            times = [min(onsets, key=lambda o: abs(o[0] - p))[1] if onsets and min(abs(o[0] - p) for o in onsets) < 0.0085 else None for p in places]
+            line_gaps = score_rhythm(path, times, track["beats"])
+            gaps += line_gaps
+            places_of += [({"page": pi, "sys": si, "lines": sys["lines"][: 4 if bass else 6], "track": track["name"], "x": where[q0][0], "x1": where[q0 + 1][0], "bar": bar}) for *_, q0, bar in line_gaps]
+            bar_sums += sums
+            for bar in (near[0].get("rhythm", []) if near else []):
+                for b in bar["beats"]:
+                    if b["kind"] == "grace":
+                        continue
+                    drawn[1] += 1
+                    ok = any(abs(box["x0"] + float(t.split()[0]) * (box["x1"] - box["x0"]) - b["x"]) < 0.02 * (box["x1"] - box["x0"]) + 6 and t.split()[1] == f"{b['dur']}{'.' * b['dots']}" for box, beats in zip(sys["boxes"], sys["bars"]) for t in beats)
+                    drawn[0] += ok
+                    if opts.verbose and not ok:
+                        print("     rhythm not read back:", pi + 1, si + 1, b)
             fit = sum(v in ("same", "variation") for *_, v in path) / len(q)
             here = {"page": pi, "sys": si, "lines": sys["lines"][: 4 if bass else 6], "track": track["name"]}
             if fit < 0.5:
@@ -291,23 +348,57 @@ def main():
         total = c["same"] + c["variation"] + c["different"] + c["extra"]
         if total:
             print(f"{kind}: {total} beats read, {c['same'] / total:.1%} same pitch, {(c['same'] + c['variation']) / total:.1%} same or a variation of the chord; {c}")
+    rhythm = []
+    if gaps:
+        ratio = max((0.5, 1, 2), key=lambda r: sum(abs(a - r * b) < 0.01 for a, b, *_ in gaps))
+        off = [(g, p) for g, p in zip(gaps, places_of) if abs(g[0] - ratio * g[1]) >= 0.01]
+        good = len(gaps) - len(off)
+        print(f"rhythm against Guitar Pro: {good}/{len(gaps)} gaps between beats the same ({good / len(gaps):.1%}); its note values are {1 / ratio:g}x the printed ones")
+        # One flag for a run of neighbouring differences.
+        for (a, b, *_), p in off if good > len(gaps) / 2 else []:  # else the PDF has no rhythm
+            if a % 0.25 > 0.01:
+                continue  # a grace note drawn as a 32nd
+            f = {**p, "gaps": [(a, ratio * b)]}
+            if rhythm and all(rhythm[-1][k] == f[k] for k in ("page", "sys")) and rhythm[-1]["x1"] == f["x"]:
+                rhythm[-1]["gaps"] += f["gaps"]
+                rhythm[-1]["x1"] = f["x1"]
+            else:
+                rhythm.append(f)
+        print(f"rhythm flagged: {len(rhythm)} passages")
+    if bar_sums:
+        full = max(set(bar_sums), key=bar_sums.count)
+        print(f"bars that add up as read: {sum(abs(s - full) < 0.01 for s in bar_sums)}/{len(bar_sums)} (to {full:g} quarter notes)")
+    if drawn[1]:
+        print(f"rhythm drawn on the page and read back the same: {drawn[0]}/{drawn[1]}")
     print(f"flagged: {sum('mag' in f for f in flags)} beats and {sum('fit' in f for f in flags)} whole lines")
     for f in flags:
         print("  page", f["page"] + 1, describe(f))
     if opts.report:
-        write_report(opts, flags, rows)
+        write_report(opts, flags, rhythm)
+
+
+def length(quarters):
+    for n in (1, 2, 4, 8, 16):
+        for dots, k in (("", 1), (" dotted", 1.5)):
+            if abs(quarters - 4 / n * k) < 0.01:
+                return f"1/{n}{dots}" if n > 1 else f"whole{dots}"
+    return f"{quarters:.3g} quarters"
 
 
 def describe(f):
+    if "gaps" in f:
+        a, b = ("+".join(length(g[k]) for g in f["gaps"][:4]) + ("+..." if len(f["gaps"]) > 4 else "") for k in (0, 1))
+        return f"line {f['sys'] + 1}: rhythm {a}, Guitar Pro {b} ({f['track']}, bar {f['bar']})"
     if "fit" in f:
         return f"line {f['sys'] + 1}: no passage of the Guitar Pro file fits this line ({f['fit']:.0%} of beats do); check by ear"
     gp = name(f["gp"]) if f["gp"] else "has no such beat"
     return f"line {f['sys'] + 1}: tab {name(f['mag'])}, Guitar Pro {gp} ({f['track']}, bar {f['bar']})"
 
 
-def write_report(opts, flags, rows):
+def write_report(opts, flags, rhythm):
     doc = pymupdf.open(opts.pdf)
-    red = (0.85, 0.1, 0.1)
+    red, blue = (0.85, 0.1, 0.1), (0.1, 0.3, 0.85)
+    drawn = bool(rhythm)  # stems under the staff: labels go below them
     for f in flags:
         page = doc[f["page"]]
         y0, y1 = f["lines"][0] / 2, f["lines"][-1] / 2
@@ -315,12 +406,20 @@ def write_report(opts, flags, rows):
         x1 = f["x1"] / 2 if "fit" in f else x
         page.draw_rect(pymupdf.Rect(x - 11, y0 - 9, x1 + 11, y1 + 9), color=red, width=1.2, fill=red, fill_opacity=0.04 if "fit" in f else 0.12)
         text = "no match in GP" if "fit" in f else f"GP: {name(f['gp']) if f['gp'] else 'none'}"
-        page.insert_text((x - 11, y1 + 17), text, fontsize=7, color=red)
+        sp = (f["lines"][1] - f["lines"][0]) / 2
+        page.insert_text((x - 11, y1 + (3.6 * sp if drawn else 17)), text, fontsize=7, color=red)
+    for f in rhythm:
+        sp = (f["lines"][1] - f["lines"][0]) / 2
+        y, x, x1 = f["lines"][-1] / 2 + 3.3 * sp, f["x"] / 2, f["x1"] / 2
+        doc[f["page"]].draw_line((x, y), (x1, y), color=blue, width=2)
+    flags = sorted([*flags, *rhythm], key=lambda f: (f["page"], f["sys"], f["x"]))
     w, h = doc[0].rect.width, 850
     lines = [f"{opts.pdf.stem}: magazine tab compared with the Guitar Pro file", "",
              "Red boxes mark beats where the tab, as read, has another note or a fundamentally different chord,",
              "and whole lines that match no passage of the Guitar Pro file.",
-             "Same pitch on another string, and voicings of the same chord, are not marked.", ""]
+             "Same pitch on another string, and voicings of the same chord, are not marked.",
+             "Blue lines under the stems mark where the time between two beats differs. The Guitar Pro lengths",
+             "are doubled or halved to the magazine's note values.", ""]
     last = None
     for f in flags:
         if f["page"] != last:
