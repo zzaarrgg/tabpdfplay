@@ -23,6 +23,9 @@ Rhythm is scored on the time from one beat to the next, so that a tied or a shor
 does not count as a difference. A Guitar Pro file may be written at half or double the note
 values (a half-time feel); the ratio that fits best is found first.
 
+Hammer-ons and pull-offs are scored note by note on the beats matched one to one: a note counts
+if it goes into the next one without being picked. A held note counts as the note it holds.
+
 With --checked <file.json> (frets checked by eye: page, line, and for each note its string,
 fret and place along the line) it also scores the reader against that file, and compares the
 checked frets with the Guitar Pro file, so that a misread digit is not reported as a
@@ -88,13 +91,18 @@ def gp_tracks(path):
     out = []
     for t in song.tracks:
         tuning = [s.value for s in t.strings]
-        beats = []
+        beats, last = [], {}  # last: string -> the beat that struck it
         for m in t.measures:
             for b in sorted((b for v in m.voices for b in v.beats), key=lambda b: b.start):
                 # A tied note is not struck again, and the magazine does not print it.
                 ps = {tuning[n.string - 1] + n.value + t.offset for n in b.notes if n.type != guitarpro.NoteType.tie and n.type != guitarpro.NoteType.dead}
                 if ps:
-                    beats.append((frozenset(ps), m.header.number, b.start / 960))
+                    beats.append((frozenset(ps), m.header.number, b.start / 960, set()))
+                for n in b.notes:
+                    if n.type == guitarpro.NoteType.normal:
+                        last[n.string] = beats[-1]
+                    if n.effect.hammer and n.string in last:
+                        last[n.string][3].add(tuning[n.string - 1] + n.value + t.offset)
         out.append({"name": t.name, "bass": len(tuning) < 6, "tuning": tuning, "beats": beats})
     return out
 
@@ -181,6 +189,25 @@ def read_notes(sys):
             pos, notes = parse_beat(text)
             x = box["x0"] + pos * (box["x1"] - box["x0"])
             out += [((x - left) / (right - left), s, f, tie) for s, f, tie in notes]
+    return out
+
+
+def read_legato(sys):
+    """[(place along the line 0-1, string, fret)] of the notes read as hammered or pulled off."""
+    left, right = sys["boxes"][0]["x0"], sys["boxes"][-1]["x1"]
+    out, struck = [], {}
+    for box, beats in zip(sys["boxes"], sys["bars"]):
+        for text in beats:
+            x = box["x0"] + float(text.split()[0]) * (box["x1"] - box["x0"])
+            for n in text.split()[1:]:
+                s, _, f = n.partition(":")
+                if not f or f[0] == "x":
+                    continue
+                fret = int("".join(c for c in f if c.isdigit()))
+                if "t" not in f or struck.get(s, (0, None))[1] != fret:
+                    struck[s] = x, fret
+                if "h" in f:
+                    out.append(((struck[s][0] - left) / (right - left), int(s), fret))
     return out
 
 
@@ -301,6 +328,7 @@ def main():
     flags, rows, staves_found, low = [], [], 0, 0
     misses = []
     gaps, bar_sums, drawn = [], [], np.zeros(2, int)  # rhythm
+    legato = np.zeros(3, int)  # in both, only in the tab, only in the Guitar Pro file
     places_of = []
 
     def is_bass(pi, sys):
@@ -341,6 +369,16 @@ def main():
             gaps += line_gaps
             places_of += [({"page": pi, "sys": si, "lines": sys["lines"][: 4 if bass else 6], "track": track["name"], "x": where[q0][0], "x1": where[q0 + 1][0], "bar": bar}) for *_, q0, bar in line_gaps]
             bar_sums += sums
+            slurs = [(x, tuning[s - 1] + f) for x, s, f in read_legato(sys)]
+            for qi, ti, v in path:
+                if v not in ("same", "variation"):
+                    continue
+                ours = {p for x, p in slurs if abs(x - places[qi]) * (right - left) < 0.5 * sys["spacing"]}
+                both = q[qi] & track["beats"][ti][0]
+                ours, theirs = ours & both, track["beats"][ti][3] & both
+                legato += len(ours & theirs), len(ours - theirs), len(theirs - ours)
+                if opts.verbose and ours != theirs:
+                    print(f"     legato: page {pi + 1} line {si + 1} x {where[qi][0]:.0f}: tab {name(ours)}, Guitar Pro {name(theirs)} (bar {track['beats'][ti][1]})")
             for bar in (near[0].get("rhythm", []) if near else []):
                 for b in bar["beats"]:
                     drawn[1] += 1
@@ -411,6 +449,9 @@ def main():
     if bar_sums:
         full = max(set(bar_sums), key=bar_sums.count)
         print(f"bars that add up as read: {sum(abs(s - full) < 0.01 for s in bar_sums)}/{len(bar_sums)} (to {full:g} quarter notes)")
+    if legato.any():
+        hit, more, less = legato
+        print(f"legato against Guitar Pro: {hit}/{hit + less} of its hammer-ons and pull-offs read; {hit}/{hit + more} of those read are in it")
     if drawn[1]:
         print(f"rhythm drawn on the page and read back the same: {drawn[0]}/{drawn[1]}")
     print(f"flagged: {sum('mag' in f for f in flags)} beats and {sum('fit' in f for f in flags)} whole lines")

@@ -20,7 +20,9 @@ are only read. For every page it
      (tab_digits.py; --no-digits leaves them as printed);
   6. adds a small blank clef box left of each staff, so frets right at its start are read;
   7. crops to the content and scales every page to the same string spacing;
-  8. draws the rhythm under each tab staff the way Guitar Pro does (--no-rhythm leaves it out).
+  8. draws the rhythm under each tab staff the way Guitar Pro does (--no-rhythm leaves it out);
+  9. redraws slurs and the letters H and P as a small arc from each hammered or pulled-off fret
+     to the next (tab_slurs.py).
 
 The page size is set so that the app, which draws PDFs at 2x, gets the pixels 1:1.
 Doubtful pages are listed on screen and in <out>/review/<song>.json, with the reasons.
@@ -39,6 +41,7 @@ import pymupdf
 
 import tab_digits
 import tab_rhythm
+import tab_slurs
 
 OUT = Path("D:/Teaching Tabs/processed magazine scans")
 DPI = 600  # working resolution
@@ -710,13 +713,16 @@ def clean_page(grey, opts):
             cv2.putText(out, letter, (int(xa + 1.2 * s["spacing"] * scale - tw / 2), int(rows[0] + pos * (rows[-1] - rows[0]) + th / 2)), cv2.FONT_HERSHEY_SIMPLEX, fs, 90, 2, cv2.LINE_AA)
         info["staves"].append({"kind": s["kind"], "lines": rows, "x0": xa, "x1": xb, "start": int(round(X(s["x0"]))), "bars": len(bars)})
     small = small.astype(np.uint8)
+    slurs = []
     for staff in info["staves"] if opts.digits else []:
         got = tab_digits.redraw(small, raw, staff["lines"], staff["start"], staff["x1"], opts.spacing, opts.digits)
         staff["digits"] = got
+        slurs.append(tab_slurs.take(small, raw, staff["lines"], staff["start"], staff["x1"], opts.spacing, got))
         doubtful = sum(g["sure"] < tab_digits.SURE for g in got)
         if doubtful:
             reasons.append(f"tab staff {info['staves'].index(staff) + 1}: {doubtful} frets or signs could not be read for certain and are left as printed")
     out = np.minimum(out, small).astype(np.uint8)
+    before = out.copy()
     for k, (s, _, _) in enumerate(drawings if opts.rhythm else []):
         staff = info["staves"][k]
         X = lambda x: (x + clef - left) * across
@@ -730,6 +736,9 @@ def clean_page(grey, opts):
             which = [str(n + 1) for n, b in enumerate(bars) if b["how"] == how]
             if which:
                 reasons.append(f"tab staff {k + 1}, bar {', '.join(which)}: rhythm {text}")
+    for staff, pairs in zip(info["staves"], slurs):
+        tab_slurs.draw(out, before, staff["lines"], opts.spacing, pairs)
+        staff["legato"] = [{"string": j + 1, "x0": a["x0"], "x1": b["x1"], "frets": f"{a['fret']}-{b['fret']}"} for j, a, b, _ in pairs]
     info["bar_ticks"], info["full_bars"] = float(length), full
     return out, raw, {**info, "reasons": reasons}
 

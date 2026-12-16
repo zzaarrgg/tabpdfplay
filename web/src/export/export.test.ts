@@ -1,6 +1,6 @@
 import * as alphaTab from '@coderline/alphatab';
 import { describe, expect, it } from 'vitest';
-import { fromWire, WireSystem } from '@tabpdfplay/shared';
+import { fromWire, WireSystem, type Beat } from '@tabpdfplay/shared';
 import type { SystemRef } from '../ingest/analyse';
 import type { Score, ScoreBar } from '../model/score';
 import { SAMPLE_BARS } from '../testing/sampleBars';
@@ -96,6 +96,22 @@ describe('Guitar Pro export', () => {
     expect(notes.some((n) => n.isTieDestination)).toBe(true);
     expect(notes.some((n) => n.isLetRing)).toBe(true);
     expect(notes.some((n) => n.isPalmMute)).toBe(true);
+  });
+
+  it('keeps every hammer-on and pull-off on its own note, also over a bar line and in a chord', () => {
+    const bars = fromWire({
+      bars: [
+        { number: 1, time: '4/4', tempo: null, beats: ['0.1 4 3:5h', '0.3 4 3:7h', '0.5 4 3:5', '0.7 4 2:8h'] },
+        { number: 2, time: null, tempo: null, beats: ['0.1 4 2:5', '0.3 4 2:7h 3:7h', '0.5 2 2:5 3:5'] },
+      ],
+    }).system.bars;
+    const score: Score = {
+      tempo: 120,
+      bars: bars.map((bar, index) => ({ index, system: 0, page: 0, x0: 0, x1: 100, bar, timeSignature: [4, 4] as [number, number], problem: null })),
+    };
+    const legato = (bs: { beats: Beat[] }[]) => bs.map((b) => b.beats.map((x) => x.notes.filter((n) => n.legato).map((n) => n.string).sort()));
+    expect(legato(bars)).toEqual([[[3], [3], [], [2]], [[], [2, 3], []]]);
+    expect(legato(scoreToNotes(load(toGuitarPro(score)), 0).bars)).toEqual(legato(bars));
   });
 });
 

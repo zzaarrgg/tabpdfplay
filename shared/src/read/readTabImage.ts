@@ -6,7 +6,7 @@
  *  - frets: dark connected components centred on a string, classified against digit
  *    templates; neighbouring digits join into one number
  *  - ties: a parenthesis right before a number; legato: an arc between two numbers on a
- *    string with no parenthesis; slides: a short diagonal stroke after a number
+ *    string with no parenthesis, or over the bar line; slides: a short diagonal stroke after a number
  *  - rhythm: under the staff, no stem = whole, a short stem = half, a full stem = quarter,
  *    and each flag or beam halves it; a dot to the right of the stem's foot adds a dot
  *  - grace notes: a short stem with a stroke through it, as the scan cleaner draws them
@@ -140,7 +140,8 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
     const s = stringAt(cy(c));
     const onString = Math.abs(cy(c) - lines[s]) < 0.3 * sp;
 
-    if (gw > 0.9 * sp && gh < 0.9 * sp && gw > 2.5 * gh) {
+    // A short arc is thin; a short solid block is a rest.
+    if (gh < 0.9 * sp && gw > 2.5 * gh && (gw > 0.9 * sp || (gw > 0.55 * sp && c.area < 0.6 * gw * gh))) {
       arcs.push(c);
     } else if (gh >= 0.98 * sp && gw < 0.4 * sp) {
       parens.push(c);
@@ -213,22 +214,43 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
     );
   }
   // Legato: an arc whose ends sit next to two notes on the same string, the right one untied.
-  for (const a of arcs) {
-    // Ties that cross a bar line are cut in two there; they never mean legato.
-    if (barXs.some((bx) => a.x0 - bx < 0.4 * sp && bx - a.x1 < 0.4 * sp)) continue;
-    // The arc's ends sit by the notes it joins, wherever it bows.
-    let sumY = 0;
-    let nY = 0;
+  const heightAt = (a: Component, x0: number, x1: number) => {
+    let sum = 0;
+    let n = 0;
     for (let y = a.y0; y <= a.y1; y++)
-      for (let x = a.x0; x <= a.x0 + 1; x++)
+      for (let x = x0; x <= x1; x++)
         if (labels[y * w + x] === a.id) {
-          sumY += y;
-          nY++;
+          sum += y;
+          n++;
         }
-    const s = stringAt(nY ? sumY / nY : cy(a));
-    for (const k of [s]) {
+    return n ? sum / n : cy(a);
+  };
+  const spans = arcs.map((a) => ({ x0: a.x0, x1: a.x1, y0: heightAt(a, a.x0, a.x0 + 1), y1: heightAt(a, a.x1 - 1, a.x1), parts: [a] }));
+  // An arc that crosses a bar line was cut in two there.
+  for (const bx of barXs)
+    for (const a of spans.filter((p) => p.x1 < bx && bx - p.x1 < 0.4 * sp)) {
+      const b = spans.find((p) => p.x0 > bx && p.x0 - bx < 0.4 * sp && Math.abs(p.y0 - a.y1) < 0.2 * sp);
+      if (!b) continue;
+      spans.splice(spans.indexOf(b), 1);
+      Object.assign(a, { x1: b.x1, y1: b.y1, parts: [...a.parts, ...b.parts] });
+    }
+  for (const a of spans) {
+    // One that stops at a bar line goes on in another line of tab, or is the tail of a tie.
+    if (barXs.some((bx) => Math.abs(bx - a.x0) < 0.4 * sp || Math.abs(bx - a.x1) < 0.4 * sp)) continue;
+    const mid = Math.round((a.x0 + a.x1) / 2);
+    const part = a.parts.reduce((p, q) => (Math.abs(cx(q) - mid) < Math.abs(cx(p) - mid) ? q : p));
+    const at = Math.max(part.x0 + 1, Math.min(part.x1 - 1, mid));
+    // The arc's ends sit by the notes it joins, wherever it bows.
+    const endY = a.y0;
+    const bow = (a.y0 + a.y1) / 2 - heightAt(part, at - 1, at + 1); // up is positive
+    if (Math.abs(bow) < 0.05 * sp) continue; // a straight stroke: a slide
+    const s = stringAt(endY);
+    // An arc above its notes can end nearer to the string above them, and the other way round.
+    const side = Math.sign(bow);
+    const past = (endY - lines[s]) * side > 0.35 * sp;
+    for (const k of past ? [s + side, s] : [s]) {
       const left = notes.find((n) => n.string === k + 1 && Math.abs(n.x1 - a.x0) < 0.8 * sp);
-      const right = notes.find((n) => n.string === k + 1 && Math.abs(n.x0 - a.x1) < 1.0 * sp);
+      const right = notes.find((n) => n.string === k + 1 && n !== left && Math.abs(n.x0 - a.x1) < 1.0 * sp);
       if (left && right && !right.tie) {
         left.legato = true;
         break;
