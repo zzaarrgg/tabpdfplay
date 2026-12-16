@@ -27,6 +27,9 @@ Hammer-ons and pull-offs are scored note by note on the beats matched one to one
 if it goes into the next one without being picked. A held note counts as the note it holds.
 Bends are scored the same way: on the right note, by the right amount, and let down again or not.
 
+With --text the PDF's hidden text layer is read with the app's PDF text reader instead of the
+page images. It has no bass, so compare it with an image reading made with --guitar.
+
 With --checked <file.json> (frets checked by eye: page, line, and for each note its string,
 fret and place along the line) it also scores the reader against that file, and compares the
 checked frets with the Guitar Pro file, so that a misread digit is not reported as a
@@ -321,6 +324,8 @@ def main():
     ap.add_argument("--keep", type=Path, help="keep the page images and the readings here")
     ap.add_argument("--misses", type=Path, help="write every beat that is not the same here, for sort-tab-misses.py")
     ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--text", action="store_true", help="read the text layer, not the images")
+    ap.add_argument("--guitar", action="store_true", help="leave out the bass lines")
     opts = ap.parse_args()
     doc = pymupdf.open(opts.pdf)
     side_file = opts.pdf.parent / "review" / f"{opts.pdf.stem}.json"
@@ -329,9 +334,12 @@ def main():
         if opts.keep:
             opts.keep.mkdir(parents=True, exist_ok=True)
             tmp = opts.keep.resolve()
-        files = render(doc, side, Path(tmp))
         out = Path(tmp) / "read.json"
-        subprocess.run(["npx", "tsx", "scripts/read-tab-pages.ts", str(out), *map(str, files)], cwd=ROOT, check=True, shell=True)
+        if opts.text:
+            command = ["scripts/read-tab-text.mts", str(out), str(opts.pdf.resolve())]
+        else:
+            command = ["scripts/read-tab-pages.ts", str(out), *map(str, render(doc, side, Path(tmp)))]
+        subprocess.run(["npx", "tsx", *command], cwd=ROOT, check=True, shell=True)
         pages = json.loads(out.read_text())
 
     checked = {}
@@ -354,6 +362,8 @@ def main():
         staves = next((p["staves"] for p in side if p.get("out_page") == pi + 1), [])
         return any(abs(s["lines"][0] - sys["lines"][0]) < 10 and s["kind"] == "bass" for s in staves)
 
+    if opts.guitar:
+        pages = [[sys for sys in systems if not is_bass(pi, sys)] for pi, systems in enumerate(pages)]
     tunings = {}
     for bass in (False, True):
         lines = [(read_notes(sys), sys["boxes"][-1]["x1"] - sys["boxes"][0]["x0"], sys["spacing"]) for pi, systems in enumerate(pages) for sys in systems if is_bass(pi, sys) == bass]

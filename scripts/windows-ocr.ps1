@@ -1,7 +1,8 @@
 # Read the words on images with the OCR built into Windows (Windows PowerShell 5.1).
 #   powershell -File scripts/windows-ocr.ps1 <folder of PNGs> <out.json>
 # Writes {"p001.png": ["line", ...], ...}. Used by scripts/find-magazine-songs.py.
-param([string]$Folder, [string]$Out)
+# With -Words, each word and its place in pixels instead: [{text, x, y, w, h}]. Used by tab_text.py.
+param([string]$Folder, [string]$Out, [switch]$Words)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 [void][Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
@@ -23,7 +24,12 @@ foreach ($f in Get-ChildItem -LiteralPath $Folder -Filter *.png | Sort-Object Na
   $decoder = Wait-Op ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
   $bitmap = Wait-Op ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
   $ocr = Wait-Op ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-  $result[$f.Name] = @($ocr.Lines | ForEach-Object { $_.Text })
+  if ($Words) {
+    $result[$f.Name] = @($ocr.Lines | ForEach-Object { $_.Words } | ForEach-Object {
+      $b = $_.BoundingRect
+      @{ text = $_.Text; x = $b.X; y = $b.Y; w = $b.Width; h = $b.Height }
+    })
+  } else { $result[$f.Name] = @($ocr.Lines | ForEach-Object { $_.Text }) }
   $stream.Dispose()
 }
 [System.IO.File]::WriteAllText($Out, ($result | ConvertTo-Json -Depth 4))

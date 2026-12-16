@@ -189,7 +189,7 @@ def put_number(todo, digits, n, j, y, fret, x, sp, held):
     at = int(round(x - (sum(i.shape[1] for i in imgs) + gap * (len(imgs) - 1)) / 2))
     n["x0"], n["fret"], n["held"] = at, str(fret), held
     for c, img in zip(str(fret), imgs):
-        digits.append({"x0": at, "x1": at + img.shape[1], "y": int(y), "string": j + 1, "glyph": c, "sure": 1.0})
+        digits.append({"x0": at, "x1": at + img.shape[1], "y": int(y), "string": j + 1, "glyph": c, "sure": 1.0, "held": held})
         n["x1"] = at + img.shape[1]
         at = n["x1"] + gap
 

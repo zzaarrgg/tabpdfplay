@@ -43,6 +43,21 @@ Doubtful pages are printed and listed with reasons in `<out>/review/<song>.json`
    staff, its size, and a small arrow down for a release. Held bends are tied notes. The app
    has no pre-bends, so those become ordinary bends.
 
+## Text layer
+
+`tab_text.py` adds what was read as a hidden layer, so the app opens a cleaned PDF with its PDF text
+reader (`shared/src/pdf`) and not from the image. `--no-text` leaves it out. The page looks the same.
+
+- That reader expects a TuxGuitar PDF, so under the page image there are string and bar lines, a small
+  notation staff (heads, stems, beams, rests, triplet brackets) and strokes for hammer-ons, slides and
+  bends. Over it, as invisible text, are the frets, bend sizes and the page's words (Windows OCR).
+- Over the 11 songs it reads as well as the image route: frets 87.9% (image 87.8%), rhythm 76.4% (76.8%),
+  bars that add up 1136/1267 (1109/1276), guitar lines only. Score it with `compare-tab-to-gp.py --text`,
+  against the image with `--guitar`.
+- Limits of the reader: grace notes become 64ths, a hammer-on from a held note is lost (CHECK says how
+  many), and there are no confidence flags. Bass staves get frets as text but no lines, as each would
+  start a new track.
+
 ## Helper scripts
 
 | Script | Use |

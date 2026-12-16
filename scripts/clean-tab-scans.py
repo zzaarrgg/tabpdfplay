@@ -23,7 +23,9 @@ are only read. For every page it
   8. draws the rhythm under each tab staff the way Guitar Pro does (--no-rhythm leaves it out);
   9. redraws slurs and the letters H and P as a small arc from each hammered or pulled-off fret
      to the next, and slides as a short stroke (tab_slurs.py);
- 10. redraws bends as an arrow with its size, on one note instead of two (tab_bends.py).
+ 10. redraws bends as an arrow with its size, on one note instead of two (tab_bends.py);
+ 11. adds all that as a hidden text layer, for the app's PDF text reader (tab_text.py;
+     --no-text leaves it out).
 
 The page size is set so that the app, which draws PDFs at 2x, gets the pixels 1:1.
 Doubtful pages are listed on screen and in <out>/review/<song>.json, with the reasons.
@@ -44,6 +46,7 @@ import tab_bends
 import tab_digits
 import tab_rhythm
 import tab_slurs
+import tab_text
 
 OUT = Path("D:/Teaching Tabs/processed magazine scans")
 DPI = 600  # working resolution
@@ -727,6 +730,7 @@ def clean_page(grey, opts):
             reasons.append(f"tab staff {info['staves'].index(staff) + 1}: {doubtful} frets or signs could not be read for certain and are left as printed")
     out = np.minimum(out, small).astype(np.uint8)
     before = out.copy()
+    layer = []
     for k, (s, _, _) in enumerate(drawings if opts.rhythm else []):
         staff = info["staves"][k]
         X = lambda x: (x + clef - left) * across
@@ -736,6 +740,8 @@ def clean_page(grey, opts):
             bars = bars[1:]
         tab_rhythm.draw(out, staff["lines"], s["spacing"] * scale, X, bars, length)
         staff["rhythm"] = tab_rhythm.describe(bars, X)
+        if opts.digits and opts.text:
+            layer.append(tab_text.collect(small, staff, bars, X, opts.spacing, staff["digits"], bends[k], slurs[k]))
         for how, text in (("corrected", "did not add up and was corrected"), ("spacing", "was guessed from the spacing"), ("unsettled", "does not add up"), ("empty", "could not be read, so a rest is drawn")):
             which = [str(n + 1) for n, b in enumerate(bars) if b["how"] == how]
             if which:
@@ -756,7 +762,7 @@ def clean_page(grey, opts):
         if cramped:
             reasons.append(f"tab staff {info['staves'].index(staff) + 1}: no room to draw {len(cramped)} slides")
     info["bar_ticks"], info["full_bars"] = float(length), full
-    return out, raw, {**info, "reasons": reasons}
+    return out, raw, {**info, "reasons": reasons, "layer": layer}
 
 
 def do_page(src, i, opts):
@@ -785,6 +791,7 @@ def main():
     ap.add_argument("--no-rhythm", dest="rhythm", action="store_false")
     ap.add_argument("--digits", type=Path, default=tab_digits.MODEL, help="the network that reads the frets")
     ap.add_argument("--no-digits", dest="digits", action="store_const", const=None, help="leave the frets as printed, only retouched")
+    ap.add_argument("--no-text", dest="text", action="store_false", help="leave out the hidden text layer")
     ap.add_argument("--spacing", type=float, default=SPACING)
     ap.add_argument("--contrast", type=float, default=2.0)
     ap.add_argument("--bolder", type=float, default=-125, help="below 0 thins the strokes, which opens up 5s and 9s")
@@ -811,12 +818,16 @@ def main():
                 held = argparse.Namespace(**{**vars(opts), "beats": length * 4 / tab_rhythm.WHOLE})
                 for k, page in zip(again, pool.map(do_page, repeat(src), [todo[k] for k in again], repeat(held))):
                     done[k] = page
-        for i, (img, raw, info) in zip(todo, done):
+        pngs = [None if img is None else cv2.imencode(".png", img)[1].tobytes() for img, *_ in done]
+        layers = [info.pop("layer", []) for *_, info in done]
+        words = iter(tab_text.read_words([p for p in pngs if p]) if any(layers) else [])
+        for i, (img, raw, info), png, layer in zip(todo, done, pngs, layers):
             info = {"page": i + 1, **info}
             if img is not None:
-                png = cv2.imencode(".png", img)[1].tobytes()
                 p = out.new_page(width=img.shape[1] / APP_SCALE, height=img.shape[0] / APP_SCALE)
-                p.insert_image(p.rect, stream=png)
+                lost = Counter(tab_text.add(p, layer, next(words, []), png))
+                if lost:
+                    info["reasons"].append("not in the text layer: " + ", ".join(f"{n} x {what}" for what, n in lost.items()))
                 info["out_page"] = len(out)
                 if opts.debug:
                     opts.debug.mkdir(parents=True, exist_ok=True)
