@@ -174,7 +174,47 @@ def join_lines(lines, gap=240, off=5):
     return lines
 
 
-def group_staves(lines):
+def lost_staves(staves, lines, runs, tab):
+    """Tab staves with one or more strings cut to pieces by frets: where a whole line and five
+    more rows at the known string spacing all have some line on them."""
+    width = np.median([s["ls"][0].x1 - s["ls"][0].x0 for s in staves if s["n"] == 6])
+    good = [s for s in staves if s["n"] == 6 or (s["n"] == 5 and s["spacing"] < 0.82 * tab)]
+    taken = [(s["ls"][0], s["ls"][-1]) for s in good]
+    found = []
+    for l in lines:
+        if abs(l.x1 - l.x0 - width) > 0.05 * width:
+            continue
+        xs = np.arange(l.x0, l.x1, 4)
+        ys, reach = l.y(xs), int(0.08 * tab)
+        mid = len(xs) // 2
+        if any(t.y(xs[mid]) - 5 < ys[mid] < b.y(xs[mid]) + 5 for t, b in taken):
+            continue
+
+        def cover(j):
+            rows = np.round(ys + j * tab).astype(int)
+            if rows.min() < reach or rows.max() >= len(runs) - reach:
+                return 0
+            return float(np.mean(np.any([runs[rows + d, xs] for d in range(-reach, reach + 1)], axis=0)))
+
+        rows = {j: cover(j) for j in range(-6, 7)}
+        for top in range(-5, 1):
+            six = [rows[j] for j in range(top, top + 6)]
+            if min(six) > 0.12 and sum(six) > 3.5 and max(rows[top - 1], rows[top + 6]) < 0.12:
+                found.append((sum(six), l, top))
+    out = []
+    for _, l, top in sorted(found, key=lambda f: -f[0]):
+        ls = [Line(l.x0, l.x1, np.append(l.fit[:-1], l.fit[-1] + j * tab), l.thick) for j in range(top, top + 6)]
+        x = (l.x0 + l.x1) / 2
+        if all(ls[0].y(x) > b.y(x) or ls[-1].y(x) < t.y(x) for t, b in taken):
+            taken.append((ls[0], ls[-1]))
+            out.append({"n": 6, "spacing": float(tab), "inferred": 0, "ls": ls})
+    # What was made of their lines before goes.
+    x = width / 2
+    kept = [s for s in staves if not any(o["ls"][0].y(x) - 5 < l.y(x) < o["ls"][-1].y(x) + 5 for o in out for l in s["ls"])]
+    return kept + out
+
+
+def group_staves(lines, runs=None):
     """Chains of evenly spaced lines that overlap sideways."""
     lines = sorted(lines, key=lambda l: float(l.y((l.x0 + l.x1) / 2)))
     used, staves = set(), []
@@ -264,6 +304,8 @@ def group_staves(lines):
             _, side, line, parts = max(found, key=lambda f: f[0])
             used |= set(parts)
             s["n"], s["ls"] = 6, [line] + s["ls"] if side < 0 else s["ls"] + [line]
+    if tab and runs is not None:
+        staves = lost_staves(staves, lines, runs, tab)
     for s in staves:
         ls = s["ls"]
         # Frets close to an end cut strings short there: two that reach further are enough.
@@ -290,6 +332,8 @@ def name_staves(staves):
             s["kind"] = "notation"  # five lines and a ledger line or beam
             continue
         wide = (tab and s["spacing"] > 0.82 * tab) or (notation and s["spacing"] > 1.3 * notation)
+        if not tab and not notation:
+            wide = s["spacing"] > 45  # nothing to compare with: 1.9 mm is too wide for notation
         if s["n"] == 6:
             s["kind"] = "guitar"
         elif s["n"] == 4:
@@ -609,7 +653,8 @@ def clean_page(grey, opts):
     ink = (flat < level).astype(np.uint8)
     h, w = ink.shape
 
-    staves = name_staves(group_staves(find_lines(line_ink(flat, level))))
+    lines = line_ink(flat, level)
+    staves = name_staves(group_staves(find_lines(lines), long_lines(lines, 12)))
     tabs = [s for s in staves if s["kind"] in ("guitar", "bass")]
     info = {"angle": round(angle, 2), "notation": sum(s["kind"] == "notation" for s in staves), "staves": []}
     if not tabs:
@@ -767,7 +812,10 @@ def clean_page(grey, opts):
 
 def do_page(src, i, opts):
     cv2.setNumThreads(1)
-    pix = pymupdf.open(src)[i].get_pixmap(dpi=DPI, colorspace=pymupdf.csGRAY)
+    page = pymupdf.open(src)[i]
+    # Some files give a page in pixels: one wider than any magazine is taken as 8.2 inches.
+    wide = page.rect.width / (8.2 * 72) if page.rect.width > 800 else 1
+    pix = page.get_pixmap(matrix=pymupdf.Matrix(DPI / 72 / wide, DPI / 72 / wide), colorspace=pymupdf.csGRAY)
     grey = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.stride)[:, : pix.width]
     return clean_page(grey, opts)
 

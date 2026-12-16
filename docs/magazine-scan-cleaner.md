@@ -64,7 +64,7 @@ reader (`shared/src/pdf`) and not from the image. `--no-text` leaves it out. The
 | Script | Use |
 |---|---|
 | `find-magazine-songs.py` | Which pages of a magazine hold tab, and which mention a song (Windows OCR) |
-| `cut-magazine-song.py` | Copy one song's pages (or part of a page) into its own PDF |
+| `cut-magazine-song.py` | Copy one song's pages (or part of a page: `67:0.76-0.95` top-bottom, `3:0-1:0.5-1` also left-right) into its own PDF |
 | `compare-tab-to-gp.py` | Read a cleaned PDF with the local reader and score it against the song's Guitar Pro file: pitches, rhythm gaps, hammer-ons, slides, bends; writes a PDF report with flags boxed |
 | `sort-tab-misses.py` | Sort flagged beats into misread, doubtful, or a real difference in transcription |
 | `review-tab-misses.py` | An HTML page for labelling a sample of those beats by hand |
@@ -97,7 +97,26 @@ Six Guitar World and five Total Guitar songs, scored against Guitar Pro files.
 - **Regression set:** 75 of 77 passages read right. One now expects the bent fret (12) rather
   than the bracketed one it is bent to (14).
 
+## Results on the other 41 songs (2026-12-16)
+
+146 pages, mostly Total Guitar, many of them a riff or the main parts only. Two more songs
+in the list (Icky Thump, Space Oddity in the Beginner's Special) have no tab printed.
+
+- **Frets:** 80% of beats have the same pitches as Guitar Pro or a variation of the chord; 86%
+  without Bohemian Rhapsody, which is printed as a solo guitar version.
+- **Rhythm:** 1601 of 1808 bars add up (89%).
+- **To check:** 53 pages where notes may be wrong, 63 more where only a rhythm or bend is in doubt.
+- Strings cut to pieces by frets, pages with bass tab only, and files that give the page in
+  pixels were handled wrongly at first; a check of where the staves are on all 345 pages showed
+  that the first fix changes only the four tab lines it was meant for.
+
 ## Still wrong
+
+- The rhythm of 12/8 songs (Boom Boom): four quarter notes to a bar are assumed.
+- String lines printed through the digits (Paranoid in Circus, cleaned with `--slack 1.5`): 12
+  and 14 are read as 2 and 4.
+- String names printed at the start of a staff (Bat Country's harmony solo) are read as frets.
+- Trills, pick scrapes, harmonics and whammy bar parts (Satch Boogie) get a wrong rhythm or none.
 
 - Groups of 5 and 7, and 4:3 or 2:3 groups, are drawn as plain notes.
 - Bends: a release part of the way, or a bend in two steps, is simplified; 1 1/2 in small
@@ -110,6 +129,5 @@ Six Guitar World and five Total Guitar songs, scored against Guitar Pro files.
 - A note can hold one slide: one that is slid into and out of keeps only the second.
 - Some muted chords with only x heads are missed; pages bent at the edge leave string
   lines in the last bar.
-- Total Guitar, which has most of the 43 songs not yet run, is the less proven magazine.
 
 Before-copies of each change are kept in `processed magazine scans/review/before <change> <date>`.
