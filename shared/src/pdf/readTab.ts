@@ -211,9 +211,13 @@ interface Column {
   duration: Duration | null;
   dots: number;
   tuplet: { n: number; inSpaceOf: number } | null;
+  /** A small head whose stem has a stroke through it. */
+  grace?: boolean;
 }
 
 const isHead = (s: PdfShape) => s.curved && s.x1 - s.x0 >= 6 && s.x1 - s.x0 <= 11 && s.y1 - s.y0 >= 4 && s.y1 - s.y0 <= 8;
+/** Head of a grace note, about 3/4 the size of the others. */
+const isSmallHead = (s: PdfShape) => s.fill && s.curved && s.x1 - s.x0 >= 3.5 && s.x1 - s.x0 < 6 && s.y1 - s.y0 >= 2.5 && s.y1 - s.y0 < 4;
 const isStemShape = (s: PdfShape, gap: number) => s.fill && !s.curved && s.x1 - s.x0 <= 1.3 && s.y1 - s.y0 >= gap * 1.5;
 const isBeam = (s: PdfShape) => s.fill && !s.curved && s.points.length >= 8 && s.x1 - s.x0 > 2.5;
 
@@ -296,6 +300,19 @@ function readColumns(
   ];
   // Some exporters paint the same shape twice: count each beam once.
   const beams = dedupe(local.filter(isBeam));
+
+  // Grace notes: a small head on a stem with a slanted stroke through it.
+  const graces: Column[] = [];
+  for (const s of local.filter(isSmallHead)) {
+    const y = (s.y0 + s.y1) / 2;
+    const k = stems.findIndex((st) => st.x >= s.x0 - 1.2 && st.x <= s.x1 + 1.2 && (near(st.y0, y, 2) || near(st.y1, y, 2)));
+    if (k < 0) continue;
+    const st = stems[k];
+    const struck = diag.some((l) => Math.min(l.x0, l.x1) < st.x - 1 && Math.max(l.x0, l.x1) > st.x + 1 && (l.y0 + l.y1) / 2 > st.y0 && (l.y0 + l.y1) / 2 < st.y1);
+    if (!struck) continue;
+    stems.splice(k, 1);
+    graces.push({ x: st.x, heads: [{ x0: s.x0, x1: s.x1, y, hollow: false }], stem: st, rest: null, duration: 8, dots: 0, tuplet: null, grace: true });
+  }
 
   // Group heads by stem.
   const cols: Column[] = [];
@@ -381,6 +398,7 @@ function readColumns(
     const xs = [...new Set(mine.map((d) => Math.round(d.x0)))].sort((a, b) => a - b);
     c.dots = Math.min(2, xs.length);
   }
+  cols.push(...graces);
 
   // Rests: remaining glyphs inside the staff away from any column.
   const claimed = (s: PdfShape) =>
@@ -449,7 +467,7 @@ function readColumns(
     if (!left.length && !right.length) continue;
     const a = left.length ? Math.min(...left) : t.x - 8;
     const b = right.length ? Math.max(...right) : t.x + t.w + 8;
-    for (const c of cols) if (c.x >= a - 1 && c.x <= b + 1) c.tuplet = { n: num, inSpaceOf: TUPLET_SPACE[num] };
+    for (const c of cols) if (!c.grace && c.x >= a - 1 && c.x <= b + 1) c.tuplet = { n: num, inSpaceOf: TUPLET_SPACE[num] };
   }
   return { cols, timeSignature };
 }
@@ -633,6 +651,9 @@ interface Marks {
   /** Slide lines that start where no number is printed (from a tied note). */
   orphanSlides: { x: number; string: number; to: TabNote | null; down: boolean }[];
   bend: Map<TabNote, { semitones: number; release: boolean }>;
+  /** Hammer-on arcs and bends that start where no number is printed (from a tied note). */
+  orphanLegato: { x: number; string: number }[];
+  orphanBends: { x: number; string: number; semitones: number; release: boolean }[];
   palmMuteX: number[];
   letRingX: number[];
 }
@@ -641,7 +662,7 @@ function readMarks(tab: PdfStaff, pg: PdfPagePrimitives, notes: TabNote[]): Mark
   const top = tab.lines[0];
   const bottom = tab.lines.at(-1)!;
   const g = tab.gap;
-  const marks: Marks = { legato: new Set(), slide: new Map(), orphanSlides: [], bend: new Map(), palmMuteX: [], letRingX: [] };
+  const marks: Marks = { legato: new Set(), slide: new Map(), orphanSlides: [], bend: new Map(), orphanLegato: [], orphanBends: [], palmMuteX: [], letRingX: [] };
   const inX = (x: number) => x >= tab.x0 && x <= tab.x1;
   const onString = (s: number) => notes.filter((n) => n.string === s);
 
@@ -655,6 +676,7 @@ function readMarks(tab: PdfStaff, pg: PdfPagePrimitives, notes: TabNote[]): Mark
       .filter((n) => n.x1 <= s.x0 + 2.5)
       .at(-1);
     if (from && s.x0 - from.x1 < 8) marks.legato.add(from);
+    else marks.orphanLegato.push({ x: s.x0, string: str + 1 });
   }
 
   // Slides: short diagonal lines between numbers on one string.
@@ -699,7 +721,14 @@ function readMarks(tab: PdfStaff, pg: PdfPagePrimitives, notes: TabNote[]): Mark
     const cx = t.x + t.w / 2;
     // The arrow rises from just right of the bent note.
     const cands = notes.filter((n) => n.x1 <= cx + 2 && cx - n.x1 < 14);
-    if (!cands.length) continue;
+    if (!cands.length) {
+      const prev = marks.orphanBends.find((o) => near(o.x, cx, 1.5));
+      const from = Math.max(-Infinity, ...pg.segments.filter((l) => near(l.x0, cx, 4) && Math.max(l.y0, l.y1) <= bottom + 1 && Math.min(l.y0, l.y1) < top).map((l) => Math.max(l.y0, l.y1)));
+      const string = tab.lines.findIndex((y) => near(y, from, g * 0.5)) + 1;
+      if (prev) prev.release = true;
+      else if (string) marks.orphanBends.push({ x: cx, string, semitones: steps * 2, release: false });
+      continue;
+    }
     const lastX = cands.at(-1)!.x;
     const col = cands.filter((n) => near(n.x, lastX, 1.5));
     // Pick the note the arrow starts from: a vertical or curved stroke near its right edge.
@@ -773,6 +802,8 @@ function buildBeats(
   let prevNotes: Note[] = carry.notes;
   for (const s of slots) {
     const c = s.col;
+    // A grace note with no number is not on the tab, or only held: it matters if it is pulled off or bent.
+    if (c?.grace && !s.notes.length && ![...marks.orphanLegato, ...marks.orphanBends].some((o) => o.x > s.x && o.x - s.x < 9)) continue;
     let duration: Duration = c?.duration ?? 4;
     if (!c || c.duration === null) problems.push(`no rhythm for a beat near x=${Math.round(s.x)}`);
     if (!c) duration = 8;
@@ -798,6 +829,11 @@ function buildBeats(
         n.slide = o.to ? 'toNext' : o.down ? 'outDown' : 'toNext';
         marks.orphanSlides.splice(marks.orphanSlides.indexOf(o), 1);
       }
+      for (const n of notesOut) {
+        if (marks.orphanLegato.some((o) => o.string === n.string && o.x > s.x && o.x - s.x < 9)) n.legato = true;
+        const o = marks.orphanBends.find((o) => o.string === n.string && o.x > s.x && o.x - s.x < 12);
+        if (o) n.bend = { semitones: o.semitones, release: o.release };
+      }
     }
     const rest = !notesOut.length;
     if (rest && c && c.heads.length) problems.push(`notes with no fret numbers near x=${Math.round(s.x)}`);
@@ -807,6 +843,7 @@ function buildBeats(
       duration,
       dots: c?.dots ?? 0,
       tuplet: c?.tuplet ?? null,
+      ...(c?.grace ? { grace: true } : {}),
       rest,
       palmMute: !rest && marks.palmMuteX.some((x) => near(x, xc, 5)),
       letRing: !rest && marks.letRingX.some((x) => near(x, xc, 5)),

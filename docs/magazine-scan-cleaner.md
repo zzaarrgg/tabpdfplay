@@ -51,12 +51,13 @@ reader (`shared/src/pdf`) and not from the image. `--no-text` leaves it out. The
 - That reader expects a TuxGuitar PDF, so under the page image there are string and bar lines, a small
   notation staff (heads, stems, beams, rests, triplet brackets) and strokes for hammer-ons, slides and
   bends. Over it, as invisible text, are the frets, bend sizes and the page's words (Windows OCR).
-- Over the 11 songs it reads as well as the image route: frets 87.9% (image 87.8%), rhythm 76.4% (76.8%),
-  bars that add up 1136/1267 (1109/1276), guitar lines only. Score it with `compare-tab-to-gp.py --text`,
-  against the image with `--guitar`.
-- Limits of the reader: grace notes become 64ths, a hammer-on from a held note is lost (CHECK says how
-  many), and there are no confidence flags. Bass staves get frets as text but no lines, as each would
-  start a new track.
+- A grace note is a small head on a short stem with a slanted stroke through it, the sign the reader looks for.
+- Over the 11 songs it reads as well as the image route or better: frets 87.9% (image 87.8%), rhythm 76.9%
+  (76.8%), bars that add up 1184/1267 (1109/1276), hammer-ons 353/459 (354/458), guitar lines only. Score it
+  with `compare-tab-to-gp.py --text`, against the image with `--guitar`.
+- Limits of the reader: a grace note that is only held (whammy bar passages) is left out, a chord where only some
+  notes are held loses those (CHECK lists the bends and hammer-ons lost with them), and there are no
+  confidence flags. Bass staves get frets as text but no lines, as each would start a new track.
 
 ## Helper scripts
 

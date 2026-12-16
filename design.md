@@ -185,7 +185,9 @@ The pipeline for an image (or a PDF without readable text) is:
   an x for dead notes), stems, beams counted per level at each stem, flags, dots, tuplet
   numbers with brackets, rest glyphs by size, time signature digits by outline
   fingerprint. Heads with no fret number under them are notes tied from the beat before.
-  Marks: P.M. text per beat, hammer-on arcs, slide lines, bend amounts over arrows.
+  Marks: P.M. text per beat, hammer-on arcs, slide lines, bend amounts over arrows. A
+  small head on a stem with a stroke through it is a grace note (the magazine scan cleaner
+  draws these; TuxGuitar prints no fret for one, so nothing is read there).
 - In the app, adding a PDF tries this first; if it finds 6-string tab with notes, the
   lines are marked read ("PDF text"), and a PDF that prints several tracks asks which
   one (bass staves are skipped). Otherwise the PDF goes the image route as before.
@@ -196,9 +198,9 @@ The pipeline for an image (or a PDF without readable text) is:
 - **Measuring:** `npm run eval:pdf -- --gp <folder of .gp5> --pdf <folder of PDFs>`
   scores each PDF against the .gp5 it was exported from (bars matched by number, beats
   aligned by notes; techniques as precision/recall). Songs are split by a hash of the name:
-  about 1 in 5 is held out and was run once, after tuning on the rest. `--offset/--limit`
+  about 1 in 5 is held out and was run twice, each time after tuning on the rest. `--offset/--limit`
   and `--json` with `--merge` run it in parts; `--confusion` lists rhythm mistakes.
-- **Result (2026-12-09, 458 TuxGuitar PDFs of a private collection of .gp5 files, 6-string tracks only):**
+- **Result (2026-12-09, hammer-ons and bends from tied notes added 2026-12-16; 458 TuxGuitar PDFs of a private collection of .gp5 files, 6-string tracks only):**
 
   | | Training (347 songs, 658 tracks) | Held out (95 songs, 182 tracks) |
   |---|---|---|
@@ -206,13 +208,13 @@ The pipeline for an image (or a PDF without readable text) is:
   | Notes right (string and fret) | 99.7% | 99.8% |
   | Beats with all notes right | 99.0% | 99.2% |
   | Rhythm right | 97.1% | 97.9% |
-  | Bars entirely right | 84.0% | 86.2% |
+  | Bars entirely right | 84.1% | 86.4% |
   | Tempo marks / time signatures | 98.2% / 98.9% | 98.2% / 99.5% |
   | Dead notes (precision / recall) | 100 / 99.9% | 100 / 99.9% |
   | Ties | 99.6 / 97.3% | 99.7 / 97.6% |
-  | Hammer-on / pull-off | 97.9 / 96.3% | 98.1 / 97.4% |
+  | Hammer-on / pull-off | 97.0 / 99.1% | 97.3 / 99.9% |
   | Slides | 94.3 / 77.9% | 94.0 / 84.0% |
-  | Bends (amount right when found) | 94.0 / 78.9% (98.2%) | 96.6 / 83.4% (98.6%) |
+  | Bends (amount right when found) | 93.8 / 80.2% (99.0%) | 96.6 / 84.3% (99.0%) |
   | Palm mute | 99.9 / 99.6% | 100 / 99.5% |
 
   16 of the 458 .gp5 files can't be opened by alphaTab (so not by the app either) and

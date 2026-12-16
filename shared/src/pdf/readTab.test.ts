@@ -88,4 +88,52 @@ describe('readTabPdf', () => {
     const beats = readTabPdf([d.p])[0].systems[0].system.bars[0].beats;
     expect(beats.map((b) => formatBeat(b).replace(/^\S+ /, ''))).toEqual(['4 4:3', '4 4:3t']);
   });
+
+  /** A small head on a short stem, with or without the stroke that makes it a grace note. */
+  const small = (d: ReturnType<typeof page>, cx: number, stroke = true) => {
+    d.p.shapes.push({ fill: true, curved: true, x0: cx - 2.3, y0: 108.4, x1: cx + 2.3, y1: 111.6, points: [], segs: 4 });
+    d.p.segments.push({ x0: cx, y0: 110, x1: cx, y1: 98, width: 0 });
+    if (stroke) d.p.segments.push({ x0: cx - 2.5, y0: 106.5, x1: cx + 2.5, y1: 101.5, width: 0 });
+  };
+  const read = (d: ReturnType<typeof page>) => readTabPdf([d.p])[0].systems[0].system.bars[0].beats.map((b) => formatBeat(b).replace(/^\S+ /, ''));
+  const quarter = (d: ReturnType<typeof page>, x: number) => {
+    d.head(x + 2.25 + 1.9 - 4.2, 110);
+    d.stem(x + 2.25 + 1.9 + 3.7, 85, 110);
+  };
+
+  it('reads a small struck-through note with a number as a grace note', () => {
+    const d = page();
+    small(d, 40 + 2.25 + 1.9);
+    d.fret(40, 3, '7');
+    quarter(d, 60);
+    d.fret(60, 3, '9');
+    expect(read(d)).toEqual(['g8 3:7', '4 3:9']);
+  });
+
+  it('leaves out a grace note with no number, and small notes without the stroke', () => {
+    const d = page();
+    quarter(d, 40);
+    d.fret(40, 3, '7');
+    small(d, 90);
+    small(d, 110, false);
+    quarter(d, 140);
+    d.fret(140, 3, '9');
+    const beats = read(d);
+    expect(beats).toHaveLength(3); // the one without a stroke passes for a rest, as before
+    expect(beats.filter((b) => b.startsWith('g'))).toEqual([]);
+    expect(beats[0]).toBe('4 3:7');
+    expect(beats.at(-1)).toBe('4 3:9');
+  });
+
+  it('reads a hammer-on and a bend that start from a tied note', () => {
+    const d = page();
+    for (const x of [40, 80, 120, 160]) quarter(d, x);
+    d.fret(40, 3, '7');
+    d.fret(120, 3, '9');
+    // An arc just above string 3 (y = 176) after the first tied note, an arrow up from the second.
+    d.p.shapes.push({ fill: false, curved: true, x0: 87, y0: 171, x1: 90, y1: 173, points: [], segs: 1 });
+    d.p.segments.push({ x0: 168, y0: 156, x1: 169, y1: 176, width: 0 });
+    d.p.texts.push({ str: 'Full', x: 163, y: 154, w: 11, size: 6, font: 'f2' });
+    expect(read(d)).toEqual(['4 3:7', '4 3:7th', '4 3:9', '4 3:9tb2']);
+  });
 });

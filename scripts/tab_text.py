@@ -42,8 +42,7 @@ def collect(clean, staff, bars, X, sp, digits, bends, slurs):
     out = []
     for b in bars:
         beats = [{"x": X(e.get("at", e["x"])), "kind": e["kind"], "dur": int(e["dur"]), "dots": int(e["dots"]), "tuplet": e.get("triplet")} for e in b["events"]]
-        # The reader knows no grace notes: they get the shortest length it has.
-        beats += [{"x": X(g["x"]), "kind": "note", "dur": 64, "dots": 0, "tuplet": None} for g in b["grace"]]
+        beats += [{"x": X(g["x"]), "kind": "grace", "dur": 8, "dots": 0, "tuplet": None} for g in b["grace"]]
         out.append({"x0": X(b["span"][0]), "x1": X(b["span"][1]), "beats": sorted(beats, key=lambda e: e["x"])})
     pairs, slides = slurs
     at = lambda j, n: (j, n["x0"]) if n else None
@@ -115,7 +114,7 @@ def staff_layer(layer, s):
         struck = False
         taken = set()
         for b in bars:
-            notes = [e for e in b["beats"] if e["kind"] == "note"]
+            notes = [e for e in b["beats"] if e["kind"] != "rest"]
             for e in notes:
                 e["frets"] = []
             for f in s["frets"]:
@@ -135,9 +134,15 @@ def staff_layer(layer, s):
                         f["at"] = e["at"]
                         # A note without a fret is a tie to the reader; a number would strike it again.
                         f["gone"] = struck and f["held"]
+                    if not all(f["gone"] for f in e["frets"]):  # the reader ties whole beats only
+                        for f in e["frets"]:
+                            f["gone"] = f["gone"] and "partly"
                     struck = True
+                elif e["kind"] == "grace":
+                    e["kind"] = None
                 elif not struck:
                     e["kind"] = "rest"  # nothing there to hold
+            b["beats"] = [e for e in b["beats"] if e["kind"]]
             lost += draw_bar(layer, b, top, bottom)
 
     for f in s["frets"]:
@@ -152,10 +157,10 @@ def staff_layer(layer, s):
 
     for key in s["legato"]:
         f = by_id.get(key)
-        if not f or f.get("gone"):
-            lost.append("hammer-on or pull-off from a held note")
+        if not f or f.get("gone") == "partly":
+            lost.append("hammer-on or pull-off from a held note in a chord")
             continue
-        x, y = f["x1"] + 4, ys[f["string"]] - 4
+        x, y = (f["at"] + 4 if f.get("gone") else f["x1"] + 4), ys[f["string"]] - 4
         layer.rings.draw_bezier((x, y), (x + 1, y - 2), (x + 2, y - 2), (x + 3, y))
     for kind, a, b in s["slides"]:
         a, b = by_id.get(a), by_id.get(b)
@@ -179,7 +184,7 @@ def staff_layer(layer, s):
     columns = {}
     for b in sorted(s["bends"], key=lambda b: b["id"]):
         f = by_id.get(b["id"])
-        if not f or f.get("gone") or b["size"] not in BENDS:
+        if not f or f.get("gone") == "partly" or b["size"] not in BENDS:
             lost.append("bend")
             continue
         k = columns[f["at"]] = columns.get(f["at"], -1) + 1
@@ -197,7 +202,7 @@ def staff_layer(layer, s):
 def draw_bar(layer, bar, top, bottom):
     """The notation of one bar. Returns the rests that found no room."""
     lost, beats = [], bar["beats"]
-    heads = [e["at"] + 1.9 for e in beats if e["kind"] == "note"]  # the reader looks for the fret 1.9 left of it
+    heads = [e["at"] + 1.9 for e in beats if e["kind"] != "rest"]  # the reader looks for the fret 1.9 left of it
     for e in beats:
         if e["kind"] == "rest":
             e["at"] = draw_rest(layer, e, bar, heads, top)
@@ -206,6 +211,11 @@ def draw_bar(layer, bar, top, bottom):
             continue
         x, y, end = e["at"] + 1.9, bottom - 2, top - 2
         e["at"] = x
+        if e["kind"] == "grace":  # a small head, its stem and the stroke through it
+            layer.blob(x, y, 4.6, 3.2)
+            layer.line(x, y, x, y - 8)
+            layer.line(x - 2.5, y - 2.5, x + 2.5, y - 7.5)
+            continue
         layer.blob(x, y, 6.2, 4.6, e["dur"] < 4)
         if e["dur"] > 1:
             layer.line(x, y, x, end)
@@ -215,7 +225,7 @@ def draw_bar(layer, bar, top, bottom):
             layer.blob(x + 5 + 2.2 * k, y, 1.4, 1.4)
     # Brackets over the triplets.
     run = []
-    for e in [*beats, {"tuplet": None, "at": 0}]:
+    for e in [*(e for e in beats if e["kind"] != "grace"), {"tuplet": None, "at": 0}]:
         if run and (e["tuplet"] != run[0]["tuplet"]):
             places = [r["at"] for r in run if r["at"] is not None]
             if places:
