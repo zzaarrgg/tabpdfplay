@@ -9,7 +9,10 @@ guitar. Design decisions, measurements and known limits are in [design.md](desig
 - **Reads tab images.** Load PNG/JPG screenshots or PDFs of 6-string tab in the
   Songsterr style (six string lines with fret numbers, and the rhythm drawn as stems and
   beams under the staff). Claude reads the frets, rhythm, ties, slurs, slides, bends, let
-  ring and palm mute.
+  ring and palm mute, or, with `PARSER=local`, a reader on this machine with no login.
+  Bars it is unsure of are flagged for you to accept or send to Claude.
+- **Cleans scanned magazine tab** (`scripts/clean-tab-scans.py`, a separate tool) so the
+  local reader can read it. See `docs/magazine-scan-cleaner.md`.
 - **Reads PDFs exported from notation programs** (tested with TuxGuitar) straight from
   their text and drawing, with no Claude call: notes, rhythm, tempo, time signatures and
   most playing marks.
@@ -61,6 +64,8 @@ them those tests are skipped.
   `samples/golden/` naming the screenshot (`image`), the line's position on it counting
   from 0 (`system`), and its bars in the compact beat format described in design.md
   ("Compact output format"). Each fresh run uses some Claude usage.
+  `--golden golden-<style>` scores the low-res and scan-like copies that
+  `scripts/degrade-golden.py` makes.
 - **PDFs with a text layer:** `npm run eval:pdf -- --gp <folder> --pdf <folder>` scores
   PDFs against the Guitar Pro files they were exported from (see design.md).
 - **Transcription:** `eval/guitarset` measures it against the GuitarSet recordings, which
@@ -73,6 +78,8 @@ Copy `server/.env.example` to `server/.env` and change what you need:
 | Setting | Default | Meaning |
 |---|---|---|
 | `PARSER` | `claude-cli` | `local` reads tab on this machine (no login; tuned on Guitar Pro-style tab, see `shared/src/read`); `claude-cli` uses your Claude Code login; `api` uses an API key |
+| `VERIFY_PARSER` | `claude-cli` | With `PARSER=local` or `local-vlm`: which Claude backend (`claude-cli` or `api`) checks the bars you send to it |
+| `OLLAMA_URL`, `VLM_MODEL` | `http://localhost:11434`, `qwen3-vl:8b-instruct` | Only for `PARSER=local-vlm` (experimental): a vision model run by Ollama |
 | `ANTHROPIC_API_KEY` | | Needed only with `PARSER=api` |
 | `PARSE_MODEL` | Opus | `opus`/`sonnet` for the CLI, or an API model id |
 | `PARSE_EFFORT` | `high` | API only: `low` to `max` |
@@ -169,6 +176,12 @@ Both start the server (port 8787) and the web app. Stop them with Ctrl+C.
   Check them, and fix them with the editor. Reading is good but not perfect.
 - **Show layout** shows the detected lines and numbered bars, which helps if a line or
   bar was missed.
+- With `PARSER=local`, bars read with low confidence are **outlined in amber**. Click
+  **Ask Claude** above one to have Claude re-read just that bar, or **Accept** to keep it.
+  The "low-confidence bars" dropdown in the toolbar does the same for all of them.
+- **Magazine scans:** run `uv run scripts/clean-tab-scans.py "<song>.pdf" --out <folder>`
+  first and add the cleaned PDF. Pages it was unsure of are listed in
+  `<folder>/review/<song>.json`.
 - If a line fails, hover the red "failed" message for the reason. "OAuth session expired"
   or a login error means: run `claude` in a terminal, type `/login`, then click **Read
   notes** again.
@@ -245,7 +258,8 @@ next save starts in the same folder. Other browsers ask for the file name, then 
 it, to the downloads folder or wherever the browser asks.
 
 ### Limits
-- 6-string guitar only. Images must be Songsterr-style tab (see Features). Reading PDFs
+- 6-string guitar only. Images must be Songsterr-style tab (see Features), or magazine
+  scans cleaned first. Reading PDFs
   from their text has been tuned on TuxGuitar exports only; others may fall back to being
   read as images.
 - Recordings: one guitar; bars of 2, 3 or 4 beats, or 6/8, 9/8 and 12/8, usually chosen with

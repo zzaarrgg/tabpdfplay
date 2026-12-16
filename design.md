@@ -67,6 +67,9 @@ The pipeline for an image (or a PDF without readable text) is:
   That takes in the bar numbers, tempo, chord names, P.M. and let-ring marks above, and
   the rhythm row below.
 - Tested against 14 sample screenshots, plus a 2× upscaled copy to stand in for PDFs.
+- **Since then** the notes inside each line can also be read on this machine, with no
+  Claude call (`PARSER=local`, below). Claude stays the default and the checker for
+  doubtful bars.
 
 ### Which Claude: the CLI on the user's subscription by default
 - **Decision:** the server runs `claude -p` (Claude Code in headless mode) by default, using
@@ -165,6 +168,8 @@ The pipeline for an image (or a PDF without readable text) is:
   its screenshot in `samples/` and which line of it (`image`, `system`).
   `npm run eval:parse [--fresh] [name]` scores bars, rhythm, pitch and marks. The three
   golden lines and their screenshot aren't published (copyrighted tab).
+- `scripts/degrade-golden.py` makes low-res and scan-like copies of the golden strips;
+  `--golden golden-<style>` scores a reader on them.
 - **Lessons:**
   - Hand transcriptions can be wrong too. Bar 4 turned out to be on the B string, which a
     4× zoom confirmed.
@@ -217,6 +222,31 @@ The pipeline for an image (or a PDF without readable text) is:
   groups) are read as straight notes, the largest rhythm error; bend releases and slides
   that start on a tied note are often missed; a dead note with a slide is printed with
   its fret, not an x.
+
+### The local reader (`PARSER=local`, `shared/src/read/`)
+- **Decision:** a pixel reader with no model and no network, for Guitar Pro-style tab
+  (frets on the strings, rhythm as stems under the staff). It returns the same compact
+  format as Claude, so validation, snapping and the rest are shared.
+- Frets are dark shapes centred on a string, matched against digit templates taken from
+  the page. Rhythm comes from the stems, flags and beams under the staff; tuplets from a
+  3 or 6 in a bracket; grace notes from a short stem with a stroke through it; rests,
+  ties, hammer-on arcs, slides, time signature, tempo and bar numbers are read too.
+- Every reading has a score; the weakest in a bar is the bar's **confidence**. Bars under
+  0.7 are outlined in amber with **Ask Claude** and **Accept** buttons, and a dropdown
+  does all of them at once. Ask Claude re-reads only those bars, with `VERIFY_PARSER`
+  (default `claude-cli`). The PARSER backend does the checking when it is a Claude one.
+- Result on Breaking the Law (provisional golden set): bars and rhythm 100%, frets 99%,
+  marks 97%.
+- `PARSER=local-vlm` (experimental) asks a vision-language model through Ollama
+  (`OLLAMA_URL`, `VLM_MODEL`, default Qwen3-VL 8B) instead; it is still being measured.
+
+### Magazine scans (`scripts/clean-tab-scans.py`)
+- Scanned magazines are too uneven for the local reader, so a separate script retouches
+  them first: it straightens the page, reads rhythm from the notation staff (with
+  triplets and grace notes), sets frets it is sure of in clean type with a small digit
+  network, redraws hammer-ons and pull-offs as arcs, and draws Guitar Pro-style rhythm
+  under the tab. The cleaned PDF is then added to the app as usual.
+- How it works, its helper scripts and results on 11 songs: `docs/magazine-scan-cleaner.md`.
 
 ## Score model
 
@@ -597,10 +627,14 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
 
 ## Ideas not done yet
 
+- Magazine scans: slides, then bends; groups of 5 and 7; the 43 songs not yet cleaned.
+- The local reader for other tab styles (Songsterr screenshots, Guitar Pro PDFs) and as
+  the default reader.
 - Recordings: detecting bends, slides, hammer-ons and palm muting; a note detector
   trained for guitar (filtering can't raise recall); a finer control than All notes over
   how many doubtful notes to keep.
-- Play repeats and alternate endings for GP sources (and for screenshots that show them).
+- Play repeats and alternate endings for GP sources (and for screenshots that show them),
+  and voices after the first.
 - Loop any chosen range of bars (Loop now repeats 1, 2, 4 or 8 bars from the cursor).
 - Deleting bars, section titles and page breaks for images.
 - Remove or reorder sources in a project.

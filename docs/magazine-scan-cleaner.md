@@ -1,0 +1,77 @@
+# Magazine scan cleaner
+
+`scripts/clean-tab-scans.py` retouches scanned magazine tab so the app's local reader
+(`PARSER=local`) can read it. It is a separate tool, not part of the app: the cleaned PDF
+is added to the app like any other PDF. Run with uv (Python 3.11+):
+
+    uv run scripts/clean-tab-scans.py "<Band - Song (Magazine YYYY-MM).pdf>" [--out <folder>] [--pages 1-3,7] [--debug <folder>]
+
+Output goes to `D:/Teaching Tabs/processed magazine scans` unless `--out` is given.
+Doubtful pages are printed and listed with reasons in `<out>/review/<song>.json`.
+`--no-digits` and `--no-rhythm` turn off the digit network and the drawn rhythm.
+
+## What it does to each page
+
+1. Evens out the paper (yellowing, shadows, show-through) and straightens the page.
+2. Finds the staves: 6 lines is guitar tab, 4 wide-spaced lines is bass tab, 5 is notation.
+   A crowded top string, or a line cut short at one end, is still found.
+3. Reads the rhythm and rests from the notation above each tab staff (`tab_rhythm.py`).
+   The staff nearest the tab is used, not a vocal staff. The whole song picks the bar
+   length, and every bar is checked to add up; without notation it falls back to the
+   spacing of the frets.
+   - **Triplets:** printed 3s and 6s, with or without a bracket, become a bracket under
+     the tab, which the reader reads.
+   - **Grace notes:** drawn as a short stem with a stroke through it. They take no time
+     from the bar, so bars with a bend grace note now add up.
+4. Removes notation, chord boxes, photos and solid graphics; keeps tab, lyrics and text.
+5. Flattens each tab staff, lifts the frets off the string lines and redraws the lines in
+   light grey. A small network (`tab_digits.py`, `tab-digits.onnx`) reads each digit in
+   the untouched scan and sets the ones it is sure of in clean type; the rest stay as
+   printed and are reported as CHECK.
+6. Adds a blank clef box left of each staff, crops, and scales every page to the same
+   string spacing (sized so the app's 2x PDF drawing gets the pixels 1:1).
+7. Draws the rhythm under each staff the way Guitar Pro does.
+8. **Hammer-ons and pull-offs** (`tab_slurs.py`): a slur over a run, or a letter H or P
+   between two frets, is redrawn as a small arc from each fret to the next.
+
+## Helper scripts
+
+| Script | Use |
+|---|---|
+| `find-magazine-songs.py` | Which pages of a magazine hold tab, and which mention a song (Windows OCR) |
+| `cut-magazine-song.py` | Copy one song's pages (or part of a page) into its own PDF |
+| `compare-tab-to-gp.py` | Read a cleaned PDF with the local reader and score it against the song's Guitar Pro file: pitches, rhythm gaps, hammer-ons; writes a PDF report with flags boxed |
+| `sort-tab-misses.py` | Sort flagged beats into misread, doubtful, or a real difference in transcription |
+| `review-tab-misses.py` | An HTML page for labelling a sample of those beats by hand |
+| `train-tab-digits.py` | Train the digit network (collect on Windows, train in WSL with PyTorch ROCm, export ONNX) from digits where the reader and Guitar Pro agree |
+| `check-tab-regression.py` | Check passages once misread (`tab-regression.json`) are still read right |
+
+## Results on 11 songs (2026-12-16)
+
+Six Guitar World and five Total Guitar songs, scored against Guitar Pro files.
+
+- **Frets:** 80-94% of beats have the same pitches as Guitar Pro or a variation of the
+  chord. Most of the rest are real differences between the two transcriptions (another
+  number of strums, a beat Guitar Pro lacks), not misreads: Claude checked 128 random
+  ones against the scan and found 2 misreads (since fixed). Cherub Rock against frets checked
+  by eye: 99.7%.
+- **Digit fix (2026-12-15):** before the network, 2s were read as 9s, 5s as 3s, two-digit
+  frets split, and lifting string lines broke 5s, 6s and 8s. Ed's 32 labels confirmed
+  the sorting in 27 of 27 firm cases and found four more bugs, since fixed.
+- **Rhythm:** bars that add up went from 1018 to 1141 of 1525 with triplets, and to 1316
+  with grace notes. Gaps between beats matching Guitar Pro: 70% to 77%.
+- **Hammer-ons and pull-offs:** 347 of the 452 in the Guitar Pro files are now read (none
+  before). Many slurs in the magazines aren't in the Guitar Pro files and vice versa.
+- **Regression set:** 75 of 77 passages read right.
+
+## Still wrong
+
+- Groups of 5 and 7, and 4:3 or 2:3 groups, are drawn as plain notes.
+- Slides and bends aren't read from scans yet (next, in that order). Slurs with a slide
+  stroke are left as printed; a few slides are taken for hammer-ons.
+- A bend such as 12(14) plays as a grace 12 then a 14, not one bent note.
+- Some muted chords with only x heads are missed; pages bent at the edge leave string
+  lines in the last bar.
+- Total Guitar, which has most of the 43 songs not yet run, is the less proven magazine.
+
+Before-copies of each change are kept in `processed magazine scans/review/before <change> <date>`.
