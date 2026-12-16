@@ -22,7 +22,7 @@ are only read. For every page it
   7. crops to the content and scales every page to the same string spacing;
   8. draws the rhythm under each tab staff the way Guitar Pro does (--no-rhythm leaves it out);
   9. redraws slurs and the letters H and P as a small arc from each hammered or pulled-off fret
-     to the next (tab_slurs.py).
+     to the next, and slides as a short stroke (tab_slurs.py).
 
 The page size is set so that the app, which draws PDFs at 2x, gets the pixels 1:1.
 Doubtful pages are listed on screen and in <out>/review/<song>.json, with the reasons.
@@ -736,9 +736,13 @@ def clean_page(grey, opts):
             which = [str(n + 1) for n, b in enumerate(bars) if b["how"] == how]
             if which:
                 reasons.append(f"tab staff {k + 1}, bar {', '.join(which)}: rhythm {text}")
-    for staff, pairs in zip(info["staves"], slurs):
+    for staff, (pairs, slides) in zip(info["staves"], slurs):
+        cramped = tab_slurs.draw_slides(out, before, staff["lines"], opts.spacing, slides)
         tab_slurs.draw(out, before, staff["lines"], opts.spacing, pairs)
         staff["legato"] = [{"string": j + 1, "x0": a["x0"], "x1": b["x1"], "frets": f"{a['fret']}-{b['fret']}"} for j, a, b, _ in pairs]
+        staff["slides"] = [{"kind": kind, "string": j + 1, "x0": (a or b)["x0"], "x1": (b or a)["x1"], "frets": f"{a['fret'] if a else ''}-{b['fret'] if b else ''}"} for kind, j, a, b, _ in slides]
+        if cramped:
+            reasons.append(f"tab staff {info['staves'].index(staff) + 1}: no room to draw {len(cramped)} slides")
     info["bar_ticks"], info["full_bars"] = float(length), full
     return out, raw, {**info, "reasons": reasons}
 

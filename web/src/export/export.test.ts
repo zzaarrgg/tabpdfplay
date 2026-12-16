@@ -113,6 +113,28 @@ describe('Guitar Pro export', () => {
     expect(legato(bars)).toEqual([[[3], [3], [], [2]], [[], [2, 3], []]]);
     expect(legato(scoreToNotes(load(toGuitarPro(score)), 0).bars)).toEqual(legato(bars));
   });
+
+  it('keeps slides on their own notes in .gp and MusicXML, also over a bar line, in a chord and from a held note', () => {
+    const bars = fromWire({
+      bars: [
+        { number: 1, time: '4/4', tempo: null, beats: ['0.1 4 3:5s', '0.3 4 3:7o', '0.5 4 2:8i', '0.7 4 4:9s 5:7s'] },
+        { number: 2, time: null, tempo: null, beats: ['0.1 4 4:11 5:9', '0.3 4 3:7', '0.5 4 3:7ts', '0.7 4 3:5'] },
+      ],
+    }).system.bars;
+    const score: Score = {
+      tempo: 120,
+      bars: bars.map((bar, index) => ({ index, system: 0, page: 0, x0: 0, x1: 100, bar, timeSignature: [4, 4] as [number, number], problem: null })),
+    };
+    const slides = (bs: { beats: Beat[] }[]) => bs.map((b) => b.beats.map((x) => x.notes.filter((n) => n.slide !== 'none').map((n) => `${n.string}${n.slide}`).sort()));
+    expect(slides(bars)).toEqual([[['3toNext'], ['3outDown'], ['2inBelow'], ['4toNext', '5toNext']], [[], [], ['3toNext'], []]]);
+    expect(slides(scoreToNotes(load(toGuitarPro(score)), 0).bars)).toEqual(slides(bars));
+
+    const xml = toMusicXml(score, { title: 'Slides' });
+    expect(xml.match(/<slide type="start"/g)).toHaveLength(4);
+    expect(xml.match(/<slide type="stop"/g)).toHaveLength(4);
+    expect(xml).toContain('slide in from below');
+    expect(xml).toContain('slide out down');
+  });
 });
 
 describe('MusicXML export', () => {

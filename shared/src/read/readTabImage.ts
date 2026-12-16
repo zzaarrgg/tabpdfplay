@@ -234,16 +234,33 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
       spans.splice(spans.indexOf(b), 1);
       Object.assign(a, { x1: b.x1, y1: b.y1, parts: [...a.parts, ...b.parts] });
     }
+  // A long slide that slants across its string was cut in two there.
+  const slant = (p: { x0: number; x1: number; y0: number; y1: number }) => (p.y1 - p.y0) / (p.x1 - p.x0);
+  for (const a of [...spans]) {
+    const b = spans.find((p) => p.x0 > a.x1 && p.x0 - a.x1 < 1.6 * sp && slant(a) * slant(p) > 0 && Math.abs(a.y1 + slant(a) * (p.x0 - a.x1) - p.y0) < 0.12 * sp);
+    if (!b || !spans.includes(a) || !lines.some((ly) => (ly - a.y1) * (ly - b.y0) < 0)) continue;
+    if ([a, b].some((p) => p.parts.length > 1 || Math.abs((p.y0 + p.y1) / 2 - heightAt(p.parts[0], Math.round((p.x0 + p.x1) / 2) - 1, Math.round((p.x0 + p.x1) / 2) + 1)) > 0.05 * sp)) continue;
+    const straight = { x0: a.x0, x1: b.x1, y0: a.y0, y1: b.y1, parts: [] as Component[] };
+    spans.splice(spans.indexOf(b), 1);
+    spans.splice(spans.indexOf(a), 1, straight);
+  }
   for (const a of spans) {
     // One that stops at a bar line goes on in another line of tab, or is the tail of a tie.
     if (barXs.some((bx) => Math.abs(bx - a.x0) < 0.4 * sp || Math.abs(bx - a.x1) < 0.4 * sp)) continue;
     const mid = Math.round((a.x0 + a.x1) / 2);
-    const part = a.parts.reduce((p, q) => (Math.abs(cx(q) - mid) < Math.abs(cx(p) - mid) ? q : p));
-    const at = Math.max(part.x0 + 1, Math.min(part.x1 - 1, mid));
+    const part = a.parts.reduce<Component | null>((p, q) => (p && Math.abs(cx(q) - mid) >= Math.abs(cx(p) - mid) ? p : q), null);
+    const at = part ? Math.max(part.x0 + 1, Math.min(part.x1 - 1, mid)) : mid;
     // The arc's ends sit by the notes it joins, wherever it bows.
     const endY = a.y0;
-    const bow = (a.y0 + a.y1) / 2 - heightAt(part, at - 1, at + 1); // up is positive
-    if (Math.abs(bow) < 0.05 * sp) continue; // a straight stroke: a slide
+    const bow = part ? (a.y0 + a.y1) / 2 - heightAt(part, at - 1, at + 1) : 0; // up is positive
+    if (Math.abs(bow) < 0.05 * sp) {
+      // A long straight stroke: a slide, if it slants from one number to the next.
+      const k = stringAt((a.y0 + a.y1) / 2) + 1;
+      const from = notes.find((n) => n.string === k && Math.abs(a.x0 - n.x1) < 1.0 * sp);
+      const to = notes.find((n) => n.string === k && n !== from && Math.abs(n.x0 - a.x1) < 1.0 * sp);
+      if (Math.abs(a.y1 - a.y0) > 0.2 * sp && from && to && !to.tie) from.slide = 's';
+      continue;
+    }
     const s = stringAt(endY);
     // An arc above its notes can end nearer to the string above them, and the other way round.
     const side = Math.sign(bow);

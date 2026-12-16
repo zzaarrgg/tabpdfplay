@@ -83,6 +83,8 @@ def judge(a, b):
     return "different"
 
 
+# Slides by name in the Guitar Pro file: to the next fret, into the note, out of it.
+SLIDES = {"shiftSlideTo": "s", "legatoSlideTo": "s", "intoFromBelow": "i", "intoFromAbove": "i", "outDownwards": "o", "outUpwards": "o"}
 COST = {"same": 0.0, "variation": 0.35, "different": 1.0}
 
 
@@ -97,12 +99,14 @@ def gp_tracks(path):
                 # A tied note is not struck again, and the magazine does not print it.
                 ps = {tuning[n.string - 1] + n.value + t.offset for n in b.notes if n.type != guitarpro.NoteType.tie and n.type != guitarpro.NoteType.dead}
                 if ps:
-                    beats.append((frozenset(ps), m.header.number, b.start / 960, set()))
+                    beats.append((frozenset(ps), m.header.number, b.start / 960, set(), set()))
                 for n in b.notes:
                     if n.type == guitarpro.NoteType.normal:
                         last[n.string] = beats[-1]
                     if n.effect.hammer and n.string in last:
                         last[n.string][3].add(tuning[n.string - 1] + n.value + t.offset)
+                    if n.string in last:
+                        last[n.string][4].update((tuning[n.string - 1] + n.value + t.offset, SLIDES[k.name]) for k in n.effect.slides if k.name in SLIDES)
         out.append({"name": t.name, "bass": len(tuning) < 6, "tuning": tuning, "beats": beats})
     return out
 
@@ -192,8 +196,9 @@ def read_notes(sys):
     return out
 
 
-def read_legato(sys):
-    """[(place along the line 0-1, string, fret)] of the notes read as hammered or pulled off."""
+def read_marks(sys, flags):
+    """[(place along the line 0-1, string, fret, flag)] of the notes read with one of these flags:
+    h hammered or pulled off, s slid to the next fret, i slid into, o slid out of."""
     left, right = sys["boxes"][0]["x0"], sys["boxes"][-1]["x1"]
     out, struck = [], {}
     for box, beats in zip(sys["boxes"], sys["bars"]):
@@ -206,8 +211,7 @@ def read_legato(sys):
                 fret = int("".join(c for c in f if c.isdigit()))
                 if "t" not in f or struck.get(s, (0, None))[1] != fret:
                     struck[s] = x, fret
-                if "h" in f:
-                    out.append(((struck[s][0] - left) / (right - left), int(s), fret))
+                out += [((struck[s][0] - left) / (right - left), int(s), fret, c) for c in flags if c in f]
     return out
 
 
@@ -329,6 +333,7 @@ def main():
     misses = []
     gaps, bar_sums, drawn = [], [], np.zeros(2, int)  # rhythm
     legato = np.zeros(3, int)  # in both, only in the tab, only in the Guitar Pro file
+    slides = {k: np.zeros(3, int) for k in "sio"}
     places_of = []
 
     def is_bass(pi, sys):
@@ -369,7 +374,8 @@ def main():
             gaps += line_gaps
             places_of += [({"page": pi, "sys": si, "lines": sys["lines"][: 4 if bass else 6], "track": track["name"], "x": where[q0][0], "x1": where[q0 + 1][0], "bar": bar}) for *_, q0, bar in line_gaps]
             bar_sums += sums
-            slurs = [(x, tuning[s - 1] + f) for x, s, f in read_legato(sys)]
+            slurs = [(x, tuning[s - 1] + f) for x, s, f, _ in read_marks(sys, "h")]
+            slid = [(x, tuning[s - 1] + f, k) for x, s, f, k in read_marks(sys, "sio")]
             for qi, ti, v in path:
                 if v not in ("same", "variation"):
                     continue
@@ -379,6 +385,12 @@ def main():
                 legato += len(ours & theirs), len(ours - theirs), len(theirs - ours)
                 if opts.verbose and ours != theirs:
                     print(f"     legato: page {pi + 1} line {si + 1} x {where[qi][0]:.0f}: tab {name(ours)}, Guitar Pro {name(theirs)} (bar {track['beats'][ti][1]})")
+                for mark, score in slides.items():
+                    ours = {p for x, p, k in slid if k == mark and abs(x - places[qi]) * (right - left) < 0.5 * sys["spacing"]} & both
+                    theirs = {p for p, k in track["beats"][ti][4] if k == mark} & both
+                    score += len(ours & theirs), len(ours - theirs), len(theirs - ours)
+                    if opts.verbose and ours != theirs:
+                        print(f"     slide {mark}: page {pi + 1} line {si + 1} x {where[qi][0]:.0f}: tab {name(ours)}, Guitar Pro {name(theirs)} (bar {track['beats'][ti][1]})")
             for bar in (near[0].get("rhythm", []) if near else []):
                 for b in bar["beats"]:
                     drawn[1] += 1
@@ -452,6 +464,10 @@ def main():
     if legato.any():
         hit, more, less = legato
         print(f"legato against Guitar Pro: {hit}/{hit + less} of its hammer-ons and pull-offs read; {hit}/{hit + more} of those read are in it")
+    for k, what in (("s", "to the next fret"), ("i", "into a note"), ("o", "out of a note")):
+        hit, more, less = slides[k]
+        if slides[k].any():
+            print(f"slides {what} against Guitar Pro: {hit}/{hit + less} of its slides read; {hit}/{hit + more} of those read are in it")
     if drawn[1]:
         print(f"rhythm drawn on the page and read back the same: {drawn[0]}/{drawn[1]}")
     print(f"flagged: {sum('mag' in f for f in flags)} beats and {sum('fit' in f for f in flags)} whole lines")
