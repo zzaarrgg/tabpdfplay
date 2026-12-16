@@ -327,7 +327,6 @@ The pipeline for an image (or a PDF without readable text) is:
 - **Known limits:**
   - Repeats play straight through, once.
   - Only the first voice is used.
-  - Grace notes are dropped.
   - The music font is set through an internal alphaTab field (`setMusicFontFamily`),
     which may need updating with future alphaTab versions.
 

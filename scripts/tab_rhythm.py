@@ -188,7 +188,8 @@ def read_staff(img, top, g, x0, x1, bars):
                 tails = max(tails, count)
         return tails
 
-    events = []
+    thick = cv2.morphologyEx(bare, cv2.MORPH_OPEN, np.ones((odd(0.3 * g),) * 2, np.uint8)).astype(int)
+    events, maybe = [], []
     for a, b, y, z in stems:
         mine = [hd for hd in heads if hd[0] < b + 0.3 * g and hd[1] > a - 0.3 * g and hd[2] < z + 0.6 * g and hd[3] > y - 0.6 * g]
         open_ = False
@@ -200,6 +201,14 @@ def read_staff(img, top, g, x0, x1, bars):
                 if sum(inside) > 0.09 * g * g:
                     open_ = True
                     mine.append((int(cx - 0.6 * g), int(cx + 0.6 * g), int(yy - 0.5 * g), int(yy + 0.5 * g)))
+        if not mine and z - y > 2.8 * g and not twin and y < bottom + 4 * g and z > top - 4 * g:
+            # x heads are not found, but a beam shows it may be a note: only if the tab has one here.
+            # The strokes of an x are thin, a beam is solid.
+            l, r, k = max(0, int(a - g)), int(b + g), int(1.2 * g)
+            up = thick[max(0, y - k // 3) : y + k, l:r].sum() > thick[max(0, z - k) : z + k // 3, l:r].sum()
+            tails = tails_of(a, b, y, z, up, z - y - g)
+            if tails:
+                maybe.append({"x": (a + b) / 2, "stem": (a + b) / 2, "kind": "note", "dur": 4 * 2 ** min(tails, 3), "dots": 0, "score": 0.5, "maybe": True})
         # Words and pictures further away have shapes like notes too.
         if not mine or max(m[3] for m in mine) < top - 4.5 * g or min(m[2] for m in mine) > bottom + 6 * g:
             continue
@@ -269,7 +278,8 @@ def read_staff(img, top, g, x0, x1, bars):
         if 2 <= len(group) <= 6 and not any(e.get("triplet") for e in group):
             for e in group:
                 e["triplet"] = (k, number or 3)
-    return events, bare
+    maybe = [m for m in maybe if all(abs(m["x"] - e.get("stem", e["x"])) > 0.9 * g for e in events)]
+    return sorted(events + maybe, key=lambda e: e["x"]), bare
 
 
 # The slanted 3 that Guitar World prints at a beam, often with no bracket.
@@ -341,7 +351,8 @@ def tab_beats(band, ys, sp, x0, x1):
         if abs(y + h / 2 - ys[k]) > 0.28 * sp:
             continue
         crop = band[y : y + h, x : x + w]
-        if h > tall and w < 0.36 * sp and crop[h // 3 : 2 * h // 3].sum(axis=1).max() < 0.2 * sp:
+        bowed = w < 0.36 * sp and tab_digits.bracket(255 - 255 * (crop > 0).astype(np.uint8), (0, 0, w, h, 0))
+        if bowed or h > tall and w < 0.36 * sp and crop[h // 3 : 2 * h // 3].sum(axis=1).max() < 0.2 * sp:
             brackets.append((k, x, x + w))
         elif 0.1 * sp < w < 1.2 * sp and area > 0.28 * w * h and h < 1.05 * sp:
             digits.append((k, int(x), int(x + w)))
@@ -477,15 +488,25 @@ def join(events, beats, spans, sp, ns):
         mine = [dict(e) for e in events if a - 0.3 * ns < e["x"] < b + 0.3 * ns]
         tab = [dict(t) for t in beats if a - 0.2 * sp < t["x"] < b + 0.2 * sp]
         free = set(range(len(tab)))
-        notes = [e for e in mine if e["kind"] == "note"]
-        for e in notes:
-            e["frets"] = None
+        notes = [e for e in mine if e["kind"] == "note" and not e.get("maybe")]
+        for e in mine:
+            if e["kind"] == "note":
+                e["frets"] = None
         pairs = sorted((abs(e["x"] - tab[k]["x"]), i, k) for i, e in enumerate(notes) for k in range(len(tab)))
         for gap, i, k in pairs:
             if gap < 0.75 * sp and k in free and notes[i]["frets"] is None:
                 notes[i]["frets"] = tab[k]["frets"]
                 notes[i]["at"] = tab[k]["x"]
                 free.discard(k)
+        for e in [e for e in mine if e.get("maybe")]:
+            k = min(free, key=lambda k: abs(tab[k]["x"] - e["x"]), default=None)
+            if k is not None and abs(tab[k]["x"] - e["x"]) < 0.5 * sp:
+                e["frets"], e["at"] = tab[k]["frets"], tab[k]["x"]
+                free.discard(k)
+                notes.append(e)
+            else:
+                mine.remove(e)
+        notes.sort(key=lambda e: e["x"])
         # A fret just before a note that has none: a bend from a grace note.
         grace = []
         for k in sorted(free):
@@ -596,7 +617,9 @@ def draw(out, rows, sp, X, bars, length):
                 continue
             x = int(round(X(e.get("at", e["x"]))))
             if e["kind"] == "grace":
-                stem(x, 32, 0)  # the reader knows no grace notes
+                # A short stem with a stroke through it.
+                out[floor + u(0.72) : floor + u(1.9) + 1, x - 1 : x + 2] = 0
+                cv2.line(out, (x - u(0.27), floor + u(1.65)), (x + u(0.27), floor + u(1.1)), 0, 3)
                 continue
             if e["frets"]:
                 last = e

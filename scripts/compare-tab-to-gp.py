@@ -193,6 +193,8 @@ def read_onsets(sys):
         start = t
         for text in beats:
             where, dur = text.split()[:2]
+            if dur.startswith("g"):
+                continue  # a grace note takes no time
             dur, _, tuplet = dur.partition("t")
             n = float(dur.rstrip(".")) * (1.5 if tuplet in ("3", "6") else 1)
             x = box["x0"] + float(where) * (box["x1"] - box["x0"])
@@ -341,10 +343,8 @@ def main():
             bar_sums += sums
             for bar in (near[0].get("rhythm", []) if near else []):
                 for b in bar["beats"]:
-                    if b["kind"] == "grace":
-                        continue
                     drawn[1] += 1
-                    ok = any(abs(box["x0"] + float(t.split()[0]) * (box["x1"] - box["x0"]) - b["x"]) < 0.02 * (box["x1"] - box["x0"]) + 6 and t.split()[1] == f"{b['dur']}{'.' * b['dots']}{'t3' if b.get('triplet') else ''}" for box, beats in zip(sys["boxes"], sys["bars"]) for t in beats)
+                    ok = any(abs(box["x0"] + float(t.split()[0]) * (box["x1"] - box["x0"]) - b["x"]) < 0.02 * (box["x1"] - box["x0"]) + 6 and t.split()[1] == ("g8" if b["kind"] == "grace" else f"{b['dur']}{'.' * b['dots']}{'t3' if b.get('triplet') else ''}") for box, beats in zip(sys["boxes"], sys["bars"]) for t in beats)
                     drawn[0] += ok
                     if opts.verbose and not ok:
                         print("     rhythm not read back:", pi + 1, si + 1, b)
@@ -401,8 +401,6 @@ def main():
         print(f"rhythm against Guitar Pro: {good}/{len(gaps)} gaps between beats the same ({good / len(gaps):.1%}); its note values are {1 / ratio:g}x the printed ones")
         # One flag for a run of neighbouring differences.
         for (a, b, *_), p in off if good > len(gaps) / 2 else []:  # else the PDF has no rhythm
-            if a % 0.25 > 0.01:
-                continue  # a grace note drawn as a 32nd
             f = {**p, "gaps": [(a, ratio * b)]}
             if rhythm and all(rhythm[-1][k] == f[k] for k in ("page", "sys")) and rhythm[-1]["x1"] == f["x"]:
                 rhythm[-1]["gaps"] += f["gaps"]

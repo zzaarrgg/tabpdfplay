@@ -201,7 +201,7 @@ and the exports, not how notes are read. Recordings are re-fretted for the new t
 
 ### Editing notes
 - Click **Edit notes**, then click a beat on the tab. A panel opens:
-  - **Beat:** length, dots, tuplet (triplet etc.), rest, P.M., let ring.
+  - **Beat:** length, dots, tuplet (triplet etc.), rest, grace note, P.M., let ring.
   - **Notes:** a fret box per string (empty = no note, `x` = dead note), plus tie,
     hammer-on/pull-off, slide and bend.
   - **Bar:** time signature and tempo starting at this bar.
@@ -252,7 +252,7 @@ it, to the downloads folder or wherever the browser asks.
   Time (Auto rarely picks them). Playing techniques (bends, slides, hammer-ons, palm
   muting) aren't detected yet.
 - Guitar Pro / MusicXML: repeats play straight through once, only the first voice is
-  used, and grace notes are left out. A notice says when this applies.
+  used. A notice says when this applies.
 
 ## License
 

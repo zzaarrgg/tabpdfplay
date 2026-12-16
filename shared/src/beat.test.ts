@@ -31,19 +31,24 @@ describe('parseBeat', () => {
   });
 
   it('rejects malformed beats with a useful message', () => {
-    for (const bad of ['0.5 4', '0.5 3 1:2', '0.5 4 7:2', '0.5 4 1:2q', '0.5 4 R 1:2', '0.5 4 1:2 1:3', 'a 4 1:2', '0.5 4 1:2r']) {
+    for (const bad of ['0.5 4', '0.5 3 1:2', '0.5 4 7:2', '0.5 4 1:2q', '0.5 4 R 1:2', '0.5 4 1:2 1:3', 'a 4 1:2', '0.5 4 1:2r', '0.5 g8 R']) {
       expect(() => parseBeat(bad), bad).toThrow(BeatSyntaxError);
     }
   });
 
   it('round-trips through formatBeat', () => {
-    for (const s of ['0.15 8 LR 1:12h 2:11 3:10 4:0', '0.66 4 1:11t', '0.4 16t3 3:7s', '0.5 4 R', '0.2 8. PM 6:0', '0.5 4 3:7b1r', '0.5 8t5:2 5:x']) {
+    for (const s of ['0.15 8 LR 1:12h 2:11 3:10 4:0', '0.66 4 1:11t', '0.4 16t3 3:7s', '0.5 4 R', '0.2 8. PM 6:0', '0.5 4 3:7b1r', '0.5 8t5:2 5:x', '0.14 g8 3:12s']) {
       expect(formatBeat(parseBeat(s))).toBe(s);
     }
   });
 });
 
 describe('bar lengths', () => {
+  it('gives a grace note no time', () => {
+    const { system } = fromWire({ bars: [{ number: 1, time: '2/4', tempo: null, beats: ['0.1 4 1:0', '0.4 g8 3:5', '0.5 4 3:7'] }] });
+    expect(checkBarLengths(system.bars, null).size).toBe(0);
+  });
+
   const wire = {
     bars: [
       { number: 3, time: '4/4', tempo: null, beats: ['0.1 4 1:0', '0.3 4 1:0', '0.5 4 1:0', '0.7 4 1:0'] },

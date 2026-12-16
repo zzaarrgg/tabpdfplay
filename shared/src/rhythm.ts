@@ -1,7 +1,8 @@
 import type { Bar, Beat } from './model.ts';
 
-/** Length of a beat in whole notes (a quarter is 0.25). */
-export function beatLength(b: Pick<Beat, 'duration' | 'dots' | 'tuplet'>): number {
+/** Length of a beat in whole notes (a quarter is 0.25). A grace note takes no time. */
+export function beatLength(b: Pick<Beat, 'duration' | 'dots' | 'tuplet' | 'grace'>): number {
+  if (b.grace) return 0;
   let len = 1 / b.duration;
   len *= 2 - 1 / 2 ** b.dots; // . = 1.5x, .. = 1.75x
   if (b.tuplet) len *= b.tuplet.inSpaceOf / b.tuplet.n;

@@ -47,6 +47,32 @@ function theirs(at: alphaTab.model.Score): string[][] {
 
 const load = (data: Uint8Array) => alphaTab.importer.ScoreLoader.loadScoreFromBytes(data, new alphaTab.Settings());
 
+describe('grace notes', () => {
+  const beats = ['0.05 g8 3:5', '0.1 4 3:7', '0.3 g8 2:5h', '0.4 8t3 2:8', '0.5 8t3 2:5', '0.6 8t3 3:7', '0.8 2 3:5'];
+  const bars = fromWire({ bars: [1, 2].map((number) => ({ number, time: number === 1 ? '4/4' : null, tempo: null, beats })) }).system.bars;
+  const score: Score = {
+    tempo: 120,
+    bars: bars.map((bar, index) => ({ index, system: 0, page: 0, x0: 0, x1: 100, bar, timeSignature: [4, 4] as [number, number], problem: null })),
+  };
+
+  it('keep their place and length through Guitar Pro and MusicXML', () => {
+    for (const data of [toGuitarPro(score), new TextEncoder().encode(toMusicXml(score))]) {
+      const back = scoreToNotes(load(data), 0);
+      expect(back.warnings).toEqual([]);
+      expect(back.bars.map((b) => b.beats.map((x) => `${x.grace ? 'g' : ''}${x.duration} ${x.notes.map((n) => `${n.string}:${n.fret}`)}`))).toEqual(
+        bars.map((b) => b.beats.map((x) => `${x.grace ? 'g' : ''}${x.duration} ${x.notes.map((n) => `${n.string}:${n.fret}`)}`)),
+      );
+    }
+  });
+
+  it('take no time from the bar', () => {
+    const at = load(toGuitarPro(score));
+    const starts = at.tracks[0].staves[0].bars[1].voices[0].beats.filter((b) => b.graceType === alphaTab.model.GraceType.None).map((b) => Math.round(b.playbackStart));
+    expect(starts).toEqual([0, 960, 1280, 1600, 1920]);
+    expect(at.masterBars.map((m) => m.start)).toEqual([0, 3840]);
+  });
+});
+
 describe('Guitar Pro export', () => {
   it('re-imports with the same notes, rhythm, tempo and time signatures', () => {
     const score = sampleScore();

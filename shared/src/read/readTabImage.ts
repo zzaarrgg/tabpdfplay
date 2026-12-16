@@ -9,6 +9,7 @@
  *    string with no parenthesis; slides: a short diagonal stroke after a number
  *  - rhythm: under the staff, no stem = whole, a short stem = half, a full stem = quarter,
  *    and each flag or beam halves it; a dot to the right of the stem's foot adds a dot
+ *  - grace notes: a short stem with a stroke through it, as the scan cleaner draws them
  *  - tuplets: a 3 or 6 in the gap of a bracket under the stems
  *  - rests: filled bars (whole/half) and taller glyphs (quarter/eighth) inside the staff
  *  - time signature (big stacked digits by the clef), tempo ("= 165" above), bar numbers
@@ -272,7 +273,7 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
   const zoneBottom = Math.min(h - 1, Math.round(bottom + 4 * sp));
   const dark = (x: number, y: number) => x >= 0 && x < w && y >= 0 && y < h && lum[y * w + x] < DARK;
 
-  const rhythm = (bx: number): { duration: number; dots: number; score: number } => {
+  const rhythm = (bx: number): { duration: number; dots: number; score: number; grace?: boolean } => {
     // Longest vertical run of ink in the zone near the beat's x.
     let best: { x: number; top: number; bot: number } | null = null;
     for (let x = Math.round(bx - 0.4 * sp); x <= Math.round(bx + 0.4 * sp); x++) {
@@ -291,6 +292,7 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
     }
     if (!best) return { duration: 1, dots: 0, score: 0.9 };
     const stem = best;
+    if (stem.top - bottom < 1.1 * sp && stem.bot - bottom < 2.4 * sp && struck(stem)) return { duration: 8, dots: 0, score: 0.9, grace: true };
     const dots = dotsRightOf(stem.x, stem.bot);
     if (stem.top - bottom > 1.1 * sp) return { duration: 2, dots, score: 0.9 };
     // Tails (flags or beams): ink runs crossing a column beside the stem, near its foot.
@@ -310,6 +312,18 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
     }
     return { duration: 4 * 2 ** Math.min(tails, 4), dots, score: tails > 2 ? 0.6 : 0.95 };
   };
+
+  // A stroke "/" through the stem: ink on its left, low, and on its right, high.
+  function struck(stem: { x: number; top: number; bot: number }) {
+    const at = (x: number) => {
+      const ys: number[] = [];
+      for (let y = stem.top; y <= stem.bot; y++) if (dark(x, y) && connected(stem.x, stem.bot, x, y)) ys.push(y);
+      return ys.length && ys.length < 0.4 * sp ? ys.reduce((a, b) => a + b) / ys.length : null;
+    };
+    const left = at(Math.round(stem.x - 0.18 * sp));
+    const right = at(Math.round(stem.x + 0.18 * sp));
+    return left !== null && right !== null && left - right > 0.2 * sp;
+  }
 
   // Two ink pixels in the rhythm zone belong to the same glyph (same component label).
   function connected(x0: number, y0: number, x1: number, y1: number) {
@@ -374,7 +388,8 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
         .sort((p, q) => p.string - q.string)
         .map((n) => `${n.string}:${n.dead ? 'x' : n.fret}${n.tie ? 't' : ''}${n.legato && !n.slide ? 'h' : ''}${n.slide}`);
       const pm = pmSpans.some(([a, z]) => b.x >= a && b.x <= z) ? ' PM' : '';
-      return `${pos} ${r.duration}${'.'.repeat(r.dots)}${tupletAt(b.x)}${pm} ${ns.join(' ')}`;
+      const length = r.grace ? `g${r.duration}` : `${r.duration}${'.'.repeat(r.dots)}${tupletAt(b.x)}`;
+      return `${pos} ${length}${pm} ${ns.join(' ')}`;
     });
     bars.push({
       number: barNumber(bar.x0),

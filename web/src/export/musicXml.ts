@@ -153,7 +153,7 @@ function beatXml(
   const onTab = staff !== 'notation-staff';
   const staffTag = staff === 'tab' ? '' : `<staff>${staff === 'notation-staff' ? 1 : 2}</staff>`;
   const rhythm = [
-    `<duration>${duration}</duration>`,
+    beat.grace ? '' : `<duration>${duration}</duration>`,
     staff === 'tab-staff' ? '<voice>5</voice>' : '<voice>1</voice>',
     `<type>${TYPE[beat.duration]}</type>`,
     ...Array.from({ length: beat.dots }, () => '<dot/>'),
@@ -196,6 +196,7 @@ function beatXml(
       : `<notations>${tied}${slides}${k === 0 ? tupletTags.join('') : ''}</notations>`;
     return (
       '      <note>' +
+      (beat.grace ? '<grace slash="yes"/>' : '') +
       (k > 0 ? '<chord/>' : '') +
       `<pitch><step>${step}</step>${alter ? `<alter>${alter}</alter>` : ''}<octave>${octave}</octave></pitch>` +
       rhythm[0] + ties + rhythm.slice(1).join('') +
@@ -273,6 +274,7 @@ function tupletMarks(beats: Beat[]): ('start' | 'stop' | 'both' | null)[] {
     open = -1;
   };
   beats.forEach((b, i) => {
+    if (b.grace) return;
     if (open >= 0 && (!b.tuplet || b.tuplet.n !== beats[open].tuplet!.n)) close(i - 1);
     if (!b.tuplet) return;
     if (open < 0) {
