@@ -135,6 +135,26 @@ describe('Guitar Pro export', () => {
     expect(xml).toContain('slide in from below');
     expect(xml).toContain('slide out down');
   });
+
+  it('keeps bends by size and release in .gp and MusicXML, also held on, over a bar line and in a chord', () => {
+    const bars = fromWire({
+      bars: [
+        { number: 1, time: '4/4', tempo: null, beats: ['0.1 4 3:7b2', '0.3 4 3:7t', '0.5 4 2:8b1r', '0.7 4 1:12b3 2:12b0.5'] },
+        { number: 2, time: null, tempo: null, beats: ['0.1 4 2:10b2r', '0.3 4 2:10t', '0.5 4 2:8', '0.7 4 5:3b0.5'] },
+      ],
+    }).system.bars;
+    const score: Score = {
+      tempo: 120,
+      bars: bars.map((bar, index) => ({ index, system: 0, page: 0, x0: 0, x1: 100, bar, timeSignature: [4, 4] as [number, number], problem: null })),
+    };
+    const bends = (bs: { beats: Beat[] }[]) => bs.map((b) => b.beats.map((x) => x.notes.filter((n) => n.bend && !n.tie).map((n) => `${n.string}b${n.bend!.semitones}${n.bend!.release ? 'r' : ''}`).sort()));
+    expect(bends(bars)).toEqual([[['3b2'], [], ['2b1r'], ['1b3', '2b0.5']], [['2b2r'], [], [], ['5b0.5']]]);
+    expect(bends(scoreToNotes(load(toGuitarPro(score)), 0).bars)).toEqual(bends(bars));
+
+    const xml = toMusicXml(score, { title: 'Bends' });
+    for (const size of ['2', '1', '3', '0.5']) expect(xml).toContain(`<bend-alter>${size}</bend-alter>`);
+    expect(xml.match(/<release\/>/g)).toHaveLength(2);
+  });
 });
 
 describe('MusicXML export', () => {

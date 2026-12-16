@@ -25,6 +25,7 @@ values (a half-time feel); the ratio that fits best is found first.
 
 Hammer-ons and pull-offs are scored note by note on the beats matched one to one: a note counts
 if it goes into the next one without being picked. A held note counts as the note it holds.
+Bends are scored the same way: on the right note, by the right amount, and let down again or not.
 
 With --checked <file.json> (frets checked by eye: page, line, and for each note its string,
 fret and place along the line) it also scores the reader against that file, and compares the
@@ -37,6 +38,7 @@ them in the copy given to the reader.
 
 import argparse
 import json
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -94,17 +96,25 @@ def gp_tracks(path):
     for t in song.tracks:
         tuning = [s.value for s in t.strings]
         beats, last = [], {}  # last: string -> the beat that struck it
+        bent = {}  # string -> the bend of its last note: [pitch, how far in semitones, where it ends]
         for m in t.measures:
             for b in sorted((b for v in m.voices for b in v.beats), key=lambda b: b.start):
                 # A tied note is not struck again, and the magazine does not print it.
                 ps = {tuning[n.string - 1] + n.value + t.offset for n in b.notes if n.type != guitarpro.NoteType.tie and n.type != guitarpro.NoteType.dead}
                 if ps:
-                    beats.append((frozenset(ps), m.header.number, b.start / 960, set(), set()))
+                    beats.append((frozenset(ps), m.header.number, b.start / 960, set(), set(), []))
                 for n in b.notes:
                     if n.type == guitarpro.NoteType.normal:
                         last[n.string] = beats[-1]
+                        bent.pop(n.string, None)
                     if n.effect.hammer and n.string in last:
                         last[n.string][3].add(tuning[n.string - 1] + n.value + t.offset)
+                    if n.effect.bend and n.string in last and n.type != guitarpro.NoteType.dead:
+                        values = [p.value / 2 for p in n.effect.bend.points]  # held on over tied notes
+                        if n.string not in bent:
+                            bent[n.string] = [tuning[n.string - 1] + n.value + t.offset, 0, 0]
+                            last[n.string][5].append(bent[n.string])
+                        bent[n.string][1:] = max(values + [bent[n.string][1]]), values[-1]
                     if n.string in last:
                         last[n.string][4].update((tuning[n.string - 1] + n.value + t.offset, SLIDES[k.name]) for k in n.effect.slides if k.name in SLIDES)
         out.append({"name": t.name, "bass": len(tuning) < 6, "tuning": tuning, "beats": beats})
@@ -178,9 +188,9 @@ def parse_beat(text):
     out = []
     for n in notes:
         s, f = n.split(":")
-        digits = "".join(c for c in f if c.isdigit())
-        if digits:  # x = dead
-            out.append((int(s), int(digits), "t" in f))
+        fret = re.match(r"\d+", f)
+        if fret:  # x = dead
+            out.append((int(s), int(fret[0]), "t" in f))
     return float(parts[0]), out
 
 
@@ -198,7 +208,8 @@ def read_notes(sys):
 
 def read_marks(sys, flags):
     """[(place along the line 0-1, string, fret, flag)] of the notes read with one of these flags:
-    h hammered or pulled off, s slid to the next fret, i slid into, o slid out of."""
+    h hammered or pulled off, s slid to the next fret, i slid into, o slid out of. For b, bent, it
+    gives how far in semitones and whether it is let down again."""
     left, right = sys["boxes"][0]["x0"], sys["boxes"][-1]["x1"]
     out, struck = [], {}
     for box, beats in zip(sys["boxes"], sys["bars"]):
@@ -208,10 +219,12 @@ def read_marks(sys, flags):
                 s, _, f = n.partition(":")
                 if not f or f[0] == "x":
                     continue
-                fret = int("".join(c for c in f if c.isdigit()))
+                fret = int(re.match(r"\d+", f)[0])
                 if "t" not in f or struck.get(s, (0, None))[1] != fret:
                     struck[s] = x, fret
                 out += [((struck[s][0] - left) / (right - left), int(s), fret, c) for c in flags if c in f]
+                if "b" in flags and (bend := re.search(r"b([\d.]+)(r?)", f)):
+                    out[-1] = (*out[-1][:3], (float(bend[1]), bool(bend[2])))
     return out
 
 
@@ -334,6 +347,7 @@ def main():
     gaps, bar_sums, drawn = [], [], np.zeros(2, int)  # rhythm
     legato = np.zeros(3, int)  # in both, only in the tab, only in the Guitar Pro file
     slides = {k: np.zeros(3, int) for k in "sio"}
+    bends = np.zeros(5, int)  # right, wrong amount, only in the tab, only in the Guitar Pro file; of the right ones, let down or held as there
     places_of = []
 
     def is_bass(pi, sys):
@@ -376,6 +390,7 @@ def main():
             bar_sums += sums
             slurs = [(x, tuning[s - 1] + f) for x, s, f, _ in read_marks(sys, "h")]
             slid = [(x, tuning[s - 1] + f, k) for x, s, f, k in read_marks(sys, "sio")]
+            bowed = [(x, tuning[s - 1] + f, b) for x, s, f, b in read_marks(sys, "b")]
             for qi, ti, v in path:
                 if v not in ("same", "variation"):
                     continue
@@ -391,6 +406,12 @@ def main():
                     score += len(ours & theirs), len(ours - theirs), len(theirs - ours)
                     if opts.verbose and ours != theirs:
                         print(f"     slide {mark}: page {pi + 1} line {si + 1} x {where[qi][0]:.0f}: tab {name(ours)}, Guitar Pro {name(theirs)} (bar {track['beats'][ti][1]})")
+                ours = {p: b for x, p, b in bowed if abs(x - places[qi]) * (right - left) < 0.5 * sys["spacing"] and p in both}
+                theirs = {p: (high, end < high) for p, high, end in track["beats"][ti][5] if high and p in both}
+                alike = [p for p in ours if p in theirs and ours[p][0] == theirs[p][0]]
+                bends += len(alike), len(ours.keys() & theirs) - len(alike), len(ours.keys() - theirs), len(theirs.keys() - ours), sum(ours[p] == theirs[p] for p in alike)
+                if opts.verbose and ours != theirs:
+                    print(f"     bend: page {pi + 1} line {si + 1} x {where[qi][0]:.0f}: tab {ours}, Guitar Pro {theirs} (bar {track['beats'][ti][1]})")
             for bar in (near[0].get("rhythm", []) if near else []):
                 for b in bar["beats"]:
                     drawn[1] += 1
@@ -468,6 +489,9 @@ def main():
         hit, more, less = slides[k]
         if slides[k].any():
             print(f"slides {what} against Guitar Pro: {hit}/{hit + less} of its slides read; {hit}/{hit + more} of those read are in it")
+    if bends.any():
+        hit, off, more, less, down = bends
+        print(f"bends against Guitar Pro: {hit}/{hit + off + less} of its bends read ({off} more with another amount); {hit + off}/{hit + off + more} of those read are in it; {down}/{hit} let down again or not as there")
     if drawn[1]:
         print(f"rhythm drawn on the page and read back the same: {drawn[0]}/{drawn[1]}")
     print(f"flagged: {sum('mag' in f for f in flags)} beats and {sum('fit' in f for f in flags)} whole lines")

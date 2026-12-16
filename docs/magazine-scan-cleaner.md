@@ -38,6 +38,10 @@ Doubtful pages are printed and listed with reasons in `<out>/review/<song>.json`
    stroke if they are far apart. A stroke with a fret at one end only becomes a slide in from
    below or out downwards. The app has no slides out upwards or in from above, so those are
    left as printed.
+10. **Bends** (`tab_bends.py`): an arrow with its size above it, or a fret with the fret it is
+   bent to in brackets (13 BU (15), BD, PB, RP), becomes one note with an arrow up over the
+   staff, its size, and a small arrow down for a release. Held bends are tied notes. The app
+   has no pre-bends, so those become ordinary bends.
 
 ## Helper scripts
 
@@ -45,7 +49,7 @@ Doubtful pages are printed and listed with reasons in `<out>/review/<song>.json`
 |---|---|
 | `find-magazine-songs.py` | Which pages of a magazine hold tab, and which mention a song (Windows OCR) |
 | `cut-magazine-song.py` | Copy one song's pages (or part of a page) into its own PDF |
-| `compare-tab-to-gp.py` | Read a cleaned PDF with the local reader and score it against the song's Guitar Pro file: pitches, rhythm gaps, hammer-ons, slides; writes a PDF report with flags boxed |
+| `compare-tab-to-gp.py` | Read a cleaned PDF with the local reader and score it against the song's Guitar Pro file: pitches, rhythm gaps, hammer-ons, slides, bends; writes a PDF report with flags boxed |
 | `sort-tab-misses.py` | Sort flagged beats into misread, doubtful, or a real difference in transcription |
 | `review-tab-misses.py` | An HTML page for labelling a sample of those beats by hand |
 | `train-tab-digits.py` | Train the digit network (collect on Windows, train in WSL with PyTorch ROCm, export ONNX) from digits where the reader and Guitar Pro agree |
@@ -64,25 +68,30 @@ Six Guitar World and five Total Guitar songs, scored against Guitar Pro files.
   frets split, and lifting string lines broke 5s, 6s and 8s. Ed's 32 labels confirmed
   the sorting in 27 of 27 firm cases and found four more bugs, since fixed.
 - **Rhythm:** bars that add up went from 1018 to 1141 of 1525 with triplets, and to 1316
-  with grace notes (1321 with slides, whose signs no longer get in the way). Gaps between beats matching Guitar Pro: 70% to 77%.
+  with grace notes (1321 with slides, whose signs no longer get in the way, and 1344 with bends). Gaps between beats matching Guitar Pro: 70% to 77%.
 - **Hammer-ons and pull-offs:** 347 of the 452 in the Guitar Pro files are now read (none
   before). Many slurs in the magazines aren't in the Guitar Pro files and vice versa.
 - **Slides:** 149 of the 188 slides to the next fret in the Guitar Pro files are now read (81
   before). Most of the rest aren't printed in the magazine. Claude compared all 423
   slides found with the scans: about 11 are false. Slides out of a note: 12 of 63 (11 before);
   most of those aren't printed either.
-- **Regression set:** 75 of 77 passages read right.
+- **Bends:** 291 of the 367 in the Guitar Pro files are now read (none before), 235 of them
+  with the same size; the files often differ from the print. Claude compared all 471 bends
+  found with the scans: about 2 are false and 8 have the wrong size.
+- **Regression set:** 75 of 77 passages read right. One now expects the bent fret (12) rather
+  than the bracketed one it is bent to (14).
 
 ## Still wrong
 
 - Groups of 5 and 7, and 4:3 or 2:3 groups, are drawn as plain notes.
-- Bends aren't read from scans yet (next).
+- Bends: a release part of the way, or a bend in two steps, is simplified; 1 1/2 in small
+  type is read as full; one arrow from several strings often bends only the top one; a bend
+  that starts on the line before is missed.
 - About 35 slides up out of a note are read as slides to the next note on that string, however
   far off; a few down into a note are not read. The app has no sign for either.
 - A round bracket close to its fret (Comfortably Numb), or a triangle or diamond round a fret,
   is now and then taken for a slide. A letter S at the end of a line, or on a bar line, can be missed.
 - A note can hold one slide: one that is slid into and out of keeps only the second.
-- A bend such as 12(14) plays as a grace 12 then a 14, not one bent note.
 - Some muted chords with only x heads are missed; pages bent at the edge leave string
   lines in the last bar.
 - Total Guitar, which has most of the 43 songs not yet run, is the less proven magazine.

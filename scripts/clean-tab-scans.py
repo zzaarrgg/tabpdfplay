@@ -22,7 +22,8 @@ are only read. For every page it
   7. crops to the content and scales every page to the same string spacing;
   8. draws the rhythm under each tab staff the way Guitar Pro does (--no-rhythm leaves it out);
   9. redraws slurs and the letters H and P as a small arc from each hammered or pulled-off fret
-     to the next, and slides as a short stroke (tab_slurs.py).
+     to the next, and slides as a short stroke (tab_slurs.py);
+ 10. redraws bends as an arrow with its size, on one note instead of two (tab_bends.py).
 
 The page size is set so that the app, which draws PDFs at 2x, gets the pixels 1:1.
 Doubtful pages are listed on screen and in <out>/review/<song>.json, with the reasons.
@@ -39,6 +40,7 @@ import cv2
 import numpy as np
 import pymupdf
 
+import tab_bends
 import tab_digits
 import tab_rhythm
 import tab_slurs
@@ -713,11 +715,13 @@ def clean_page(grey, opts):
             cv2.putText(out, letter, (int(xa + 1.2 * s["spacing"] * scale - tw / 2), int(rows[0] + pos * (rows[-1] - rows[0]) + th / 2)), cv2.FONT_HERSHEY_SIMPLEX, fs, 90, 2, cv2.LINE_AA)
         info["staves"].append({"kind": s["kind"], "lines": rows, "x0": xa, "x1": xb, "start": int(round(X(s["x0"]))), "bars": len(bars)})
     small = small.astype(np.uint8)
-    slurs = []
-    for staff in info["staves"] if opts.digits else []:
+    slurs, bends, scan = [], [], raw.copy()  # bends are blanked in this one, so that they pass for no slide
+    settled = [[tab_rhythm.finish(b, length) for b in r] for r in rhythms]
+    for k, staff in enumerate(info["staves"] if opts.digits else []):
         got = tab_digits.redraw(small, raw, staff["lines"], staff["start"], staff["x1"], opts.spacing, opts.digits)
         staff["digits"] = got
-        slurs.append(tab_slurs.take(small, raw, staff["lines"], staff["start"], staff["x1"], opts.spacing, got))
+        bends.append(tab_bends.take(small, scan, staff["lines"], staff["start"], staff["x1"], opts.spacing, got, settled[k], lambda x: (x + clef - left) * across))
+        slurs.append(tab_slurs.take(small, scan, staff["lines"], staff["start"], staff["x1"], opts.spacing, got))
         doubtful = sum(g["sure"] < tab_digits.SURE for g in got)
         if doubtful:
             reasons.append(f"tab staff {info['staves'].index(staff) + 1}: {doubtful} frets or signs could not be read for certain and are left as printed")
@@ -726,7 +730,7 @@ def clean_page(grey, opts):
     for k, (s, _, _) in enumerate(drawings if opts.rhythm else []):
         staff = info["staves"][k]
         X = lambda x: (x + clef - left) * across
-        bars = [tab_rhythm.finish(b, length) for b in rhythms[k]]
+        bars = settled[k]
         # The stretch between the clef and a repeat sign right after it is no bar.
         if bars[0]["how"] == "empty" and bars[0]["span"][1] - bars[0]["span"][0] < 9 * ns and len(bars) > 1:
             bars = bars[1:]
@@ -736,6 +740,14 @@ def clean_page(grey, opts):
             which = [str(n + 1) for n, b in enumerate(bars) if b["how"] == how]
             if which:
                 reasons.append(f"tab staff {k + 1}, bar {', '.join(which)}: rhythm {text}")
+    for staff, found in zip(info["staves"], bends):
+        cramped = tab_bends.draw(out, staff["lines"], opts.spacing, found)
+        staff["bends"] = [{"string": b["j"] + 1, "x0": b["note"]["x0"], "x1": b["note"]["x1"], "fret": b["note"]["fret"], "semitones": b["size"], "release": b["release"], "pre": b["pre"], "how": b["how"]} for b in found]
+        if cramped:
+            reasons.append(f"tab staff {info['staves'].index(staff) + 1}: no room to draw {len(cramped)} bends")
+        guessed = sum(not b["sure"] for b in found)
+        if guessed:
+            reasons.append(f"tab staff {info['staves'].index(staff) + 1}: the size of {guessed} bends could not be read; drawn as full")
     for staff, (pairs, slides) in zip(info["staves"], slurs):
         cramped = tab_slurs.draw_slides(out, before, staff["lines"], opts.spacing, slides)
         tab_slurs.draw(out, before, staff["lines"], opts.spacing, pairs)

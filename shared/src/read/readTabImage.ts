@@ -7,6 +7,8 @@
  *    templates; neighbouring digits join into one number
  *  - ties: a parenthesis right before a number; legato: an arc between two numbers on a
  *    string with no parenthesis, or over the bar line; slides: a short diagonal stroke after a number
+ *  - bends: an arrow from a number up over the staff, with "full", "1/2" ... above its head; a
+ *    second arrow down from there is the release
  *  - rhythm: under the staff, no stem = whole, a short stem = half, a full stem = quarter,
  *    and each flag or beam halves it; a dot to the right of the stem's foot adds a dot
  *  - grace notes: a short stem with a stroke through it, as the scan cleaner draws them
@@ -42,6 +44,7 @@ interface NoteMark {
   tie: boolean;
   legato: boolean;
   slide: '' | 's' | 'i' | 'o';
+  bend: string; // as in beat text: b2, b1r
   score: number;
 }
 
@@ -192,7 +195,7 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
       prev.x = (prev.x0 + prev.x1) / 2;
       prev.score = Math.min(prev.score, d.score);
     } else {
-      notes.push({ string: d.s + 1, fret: d.d === 'x' ? 0 : d.d, dead: d.d === 'x', x: cx(d.c), x0: d.c.x0, x1: d.c.x1, tie: false, legato: false, slide: '', score: d.score });
+      notes.push({ string: d.s + 1, fret: d.d === 'x' ? 0 : d.d, dead: d.d === 'x', x: cx(d.c), x0: d.c.x0, x1: d.c.x1, tie: false, legato: false, slide: '', bend: '', score: d.score });
     }
   }
 
@@ -287,6 +290,26 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
     }
     const next = notes.find((n) => n.string === s && n.x0 - sl.c.x1 >= -2 && n.x0 - sl.c.x1 < 0.8 * sp);
     if (next && sl.dir === '/' && !next.tie) next.slide = 'i';
+  }
+
+  // Bends: an arrow whose foot is right after a number and whose head is over the staff.
+  for (const c of comps) {
+    if (c.y0 > top - 0.9 * sp || c.y1 < top - 0.45 * sp || cw(c) > 2.8 * sp || cw(c) < 0.25 * sp) continue;
+    const row = (y: number) => {
+      const xs: number[] = [];
+      for (let x = c.x0; x <= c.x1; x++) if (labels[y * w + x] === c.id) xs.push(x);
+      return xs;
+    };
+    const tip = row(c.y0)[0];
+    const straight = row(c.y1)[0]; // or it stands right on the number
+    // A wide head on a thin line.
+    if (row(Math.min(c.y1, Math.round(c.y0 + 0.33 * sp))).filter((x) => Math.abs(x - tip) < 0.35 * sp).length < 0.22 * sp) continue;
+    const note = notes.find((n) => !n.dead && c.x0 - n.x1 >= 0 && c.x0 - n.x1 < 0.7 * sp && Math.abs(c.y1 - lines[n.string - 1]) < 0.35 * sp)
+      ?? notes.find((n) => !n.dead && straight >= n.x0 && straight <= n.x1 && lines[n.string - 1] - c.y1 > 0.35 * sp && lines[n.string - 1] - c.y1 < 0.8 * sp);
+    if (!note) continue;
+    const semitones = bendSize(tip, c.y0);
+    if (!semitones) log.push(`bend without a size at x=${Math.round(tip)}: taken for a full one`);
+    note.bend = `b${semitones || 2}${c.x1 - tip > 0.5 * sp ? 'r' : ''}`;
   }
 
   // --- Beats -------------------------------------------------------------------------
@@ -390,7 +413,7 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
     const prev = beats[(i < 0 ? beats.length : i) - 1];
     if (!prev || prev.rest || !prev.notes.length) continue;
     if (barXs.some((bx) => bx > prev.x && bx < x)) continue;
-    const notes = prev.notes.map((n) => ({ ...n, x, tie: true, legato: false, slide: '' as const, score: 0.6 }));
+    const notes = prev.notes.map((n) => ({ ...n, x, tie: true, legato: false, slide: '' as const, bend: '', score: 0.6 }));
     beats.splice(i < 0 ? beats.length : i, 0, { x, notes });
     log.push(`stem with no fret at x=${Math.round(x)}: read as a tied repeat of the chord before`);
   }
@@ -425,7 +448,7 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
       conf = Math.min(conf, r.score, ...b.notes.map((n) => n.score));
       const ns = b.notes
         .sort((p, q) => p.string - q.string)
-        .map((n) => `${n.string}:${n.dead ? 'x' : n.fret}${n.tie ? 't' : ''}${n.legato && !n.slide ? 'h' : ''}${n.slide}`);
+        .map((n) => `${n.string}:${n.dead ? 'x' : n.fret}${n.tie ? 't' : ''}${n.legato && !n.slide ? 'h' : ''}${n.slide}${n.bend}`);
       const pm = pmSpans.some(([a, z]) => b.x >= a && b.x <= z) ? ' PM' : '';
       const length = r.grace ? `g${r.duration}` : `${r.duration}${'.'.repeat(r.dots)}${tupletAt(b.x)}`;
       return `${pos} ${length}${pm} ${ns.join(' ')}`;
@@ -457,6 +480,17 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
       xs.push(x);
     }
     return xs;
+  }
+
+  /** Semitones from the words above a bend's arrow: full, 1/2, 1 1/2 ...; 0 if there are none. */
+  function bendSize(x: number, y: number): number {
+    const word = comps.filter((c) => c.y1 < y && c.y0 > y - 1.2 * sp && Math.abs(cx(c) - x) < 1.2 * sp && ch(c) > 0.3 * sp && ch(c) < sp).sort((a, b) => a.x0 - b.x0);
+    if (!word.length) return 0;
+    const slash = word.findIndex((c) => diagonal(c, labels, w) === '/');
+    const digit = (c?: Component) => (c ? Number(classify(c, labels, lum, w, '1234').glyph) : 0);
+    if (slash < 0) return word.length > 1 ? 2 : 2 * digit(word[0]);
+    const part = digit(word[slash - 1]) / (digit(word[slash + 1]) || 2);
+    return 2 * ((slash > 1 ? digit(word[slash - 2]) : 0) + part);
   }
 
   function tupletSpans(): { n: number; x0: number; x1: number }[] {
