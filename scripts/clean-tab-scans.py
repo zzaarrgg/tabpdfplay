@@ -613,23 +613,28 @@ def digit_widths(ink, ys, sp):
     ]
 
 
-def clef_letters(ink, ys, x0, sp):
-    """Columns taken by a printed TAB clef at the start of the staff, or 0."""
+def clef_letters(ink, scan, ys, x0, sp, model):
+    """Columns taken by a printed TAB clef at the start of the staff, and by the name of each
+    string right after it (for another tuning), or 0."""
     top, bot = int(ys[0] - 0.3 * sp), int(ys[-1] + 0.3 * sp)
-    n, _, stats, _ = cv2.connectedComponentsWithStats(ink[top:bot, x0 : x0 + int(2.2 * sp)], connectivity=8)
-    tall = [s for s in stats[1:n] if s[3] > 0.45 * sp and s[0] < 1.1 * sp]
-    if len(tall) >= 2:
-        return int(max(s[0] + s[2] for s in tall)) + 2
-    # A clef further in, with the name of each string right after it (for another tuning).
-    n, _, stats, _ = cv2.connectedComponentsWithStats(ink[top:bot, x0 : x0 + int(5.5 * sp)], connectivity=8)
-    tall = [s for s in stats[1:n] if s[3] > 0.98 * sp and 0.5 * sp < s[2] < 1.5 * sp and s[0] < 2.5 * sp]
+    n, _, stats, _ = cv2.connectedComponentsWithStats(ink[top:bot, x0 : x0 + int(6 * sp)], connectivity=8)
+    near = [s for s in stats[1:n] if s[3] > 0.45 * sp and s[0] < 1.1 * sp and s[0] + s[2] <= 2.2 * sp]
+    # (a clef further in is only taken for one if it is tall)
+    tall = near if len(near) >= 2 else [s for s in stats[1:n] if s[3] > 0.98 * sp and 0.5 * sp < s[2] < 1.5 * sp and s[0] < 2.5 * sp]
     if len(tall) < 2:
         return 0
     end = int(max(s[0] + s[2] for s in tall))
-    names = [s for s in stats[1:n] if 0.5 * sp < s[3] < 0.98 * sp and s[0] >= end and s[0] + s[2] / 2 < end + 2 * sp]
+    names = [s for s in stats[1:n] if 0.5 * sp < s[3] < 0.98 * sp and s[0] >= end and s[0] + s[2] / 2 < end + 2.7 * sp]
+    names = [s for s in names if s[0] < min(o[0] for o in names) + 0.4 * sp]
     on = {int(np.argmin([abs(top + s[1] + s[3] / 2 - y) for y in ys])) for s in names}
-    if len(on) == len(ys) and np.ptp([s[0] + s[2] / 2 for s in names]) < 0.4 * sp:
-        end = int(max(s[0] + s[2] for s in names))
+    if len(on) == len(ys) == len(names):
+        # A chord on all strings looks the same, but the network is sure of its frets.
+        boxes = [(x0 + s[0], top + s[1], x0 + s[0] + s[2], top + s[1] + s[3], 0) for s in names]
+        read = tab_digits.read(tab_digits.look(scan, boxes, sp), model)
+        if sum(g != "/" and sure >= tab_digits.SURE for g, sure in read) < len(ys) / 2:
+            end = int(max(s[0] + s[2] for s in names))
+            signs = [s for s in stats[1:n] if s[3] < 0.98 * sp and end - 0.2 * sp < s[0] < end + 0.5 * sp and s[2] < 0.55 * sp]  # C#
+            end = int(max([end, *(s[0] + s[2] for s in signs)]))
     return end + 2
 
 
@@ -692,7 +697,7 @@ def clean_page(grey, opts):
         band, bars = lift_strings(band, ys, s["x0"], s["x1"], s["thick"], ssp, opts.slack)
         band = drop_specks(band, ys, ssp)
         digits += digit_widths(band, ys, ssp)
-        cut = clef_letters(band, ys, s["x0"], ssp)
+        cut = clef_letters(band, raw[y0:y1, clef:], ys, s["x0"], ssp, opts.digits or tab_digits.MODEL)
         if cut:
             band[int(max(0, ys[0] - 0.3 * ssp)) : int(ys[-1] + 0.3 * ssp), : s["x0"] + cut] = 0
         if not band.any():

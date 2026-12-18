@@ -8,7 +8,9 @@ digit counts as known where the app's reader and the song's Guitar Pro file agre
   1. Clean the songs with `clean-tab-scans.py --no-digits --debug <dbg>/<song>`, and read them with
      `compare-tab-to-gp.py --keep <read>/<song>`.
   2. uv run scripts/train-tab-digits.py collect <songs.json> <data.npz>
-     songs.json: [{"name", "debug", "read", "side", "gp", "checked" (optional)}]
+     songs.json: [{"name", "debug", "read", "side", "gp", "checked", "labels" (both optional)}]
+     labels: [[page, line, string, x, digit]] read by eye; they go before what the reader and Guitar Pro say,
+     count five times, and are never left out ("/" for a letter or another sign that is no fret)
   3. In WSL, with PyTorch:  python3 scripts/train-tab-digits.py train <data.npz> <model.onnx> [--without <song>]
      It first reports how well pages it did not see are read; --without leaves a whole song out.
 """
@@ -33,10 +35,13 @@ def collect(songs_file, target):
     cmp = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cmp)
     load = lambda f: cv2.imdecode(np.fromfile(str(f), np.uint8), cv2.IMREAD_GRAYSCALE)
-    views, labels, known, names, where = [], [], [], [], []
+    views, labels, known, names, where, hand = [], [], [], [], [], []
     for song in json.loads(Path(songs_file).read_text(encoding="utf8")):
         pages = json.loads(Path(song["read"]).read_text())
         side = [p for p in json.loads(Path(song["side"]).read_text())["pages"] if p.get("out_page")]
+        by_eye = {}
+        for page, line, string, x, digit in song.get("labels", []):
+            by_eye.setdefault((page, line, string - 1), []).append((x, CLASSES.index(digit)))
         checked = {}
         if song.get("checked"):
             for o in json.loads(Path(song["checked"]).read_text()):
@@ -64,7 +69,7 @@ def collect(songs_file, target):
             if (pi + 1, si + 1) in checked:
                 got = [(*n, True) for n in checked[pi + 1, si + 1]]
             rows = s["lines"][: 4 if bass else 6]
-            boxes = tab_digits.find(img, rows, x0, x0 + width, s["spacing"])
+            boxes = tab_digits.cut_joined(img, raw, tab_digits.find(img, rows, x0, x0 + width, s["spacing"]), s["spacing"])
             seen = tab_digits.look(raw, boxes, s["spacing"])
             label = [(-1, False)] * len(boxes)
             for x, string, fret, sure in got:
@@ -81,13 +86,17 @@ def collect(songs_file, target):
                     l, sure = CLASSES.index("/"), True
                 if tab_digits.bracket(img, (a, b, c, d, j)):
                     l, sure = CLASSES.index("/"), True
+                mine = [l2 for x, l2 in by_eye.get((pi + 1, si + 1, j), []) if abs(x - (a + c) / 2) < 0.12 * s["spacing"]]
+                if mine:
+                    l, sure = mine[0], True
+                hand.append(bool(mine))
                 views.append(v)
                 labels.append(l)
                 known.append(sure)
                 names.append(song["name"])
                 where.append((pi + 1, si + 1, j + 1, (a + c) // 2, (b + d) // 2))
         print(song["name"], names.count(song["name"]), "boxes,", sum(k for k, n in zip(known, names) if n == song["name"]), "known")
-    np.savez_compressed(target, views=np.array(views), labels=np.array(labels), known=np.array(known), names=np.array(names), where=np.array(where))
+    np.savez_compressed(target, views=np.array(views), labels=np.array(labels), known=np.array(known), names=np.array(names), where=np.array(where), hand=np.array(hand))
 
 
 def train(data, target, without):
@@ -106,7 +115,7 @@ def train(data, target, without):
     def fit(rows, steps=2500):
         block = lambda a, b: [nn.Conv2d(a, b, 3, padding=1), nn.BatchNorm2d(b), nn.ReLU(), nn.MaxPool2d(2)]
         net = nn.Sequential(*block(1, 24), *block(24, 48), *block(48, 64), nn.Flatten(), nn.Dropout(0.3), nn.Linear(64 * 25, 64), nn.ReLU(), nn.Linear(64, len(CLASSES))).to(dev)
-        weight = 1 / np.sqrt(np.bincount(y[rows], minlength=len(CLASSES)) + 1)[y[rows]]
+        weight = (1 + 4 * z["hand"][rows]) / np.sqrt(np.bincount(y[rows], minlength=len(CLASSES)) + 1)[y[rows]]
         opt = torch.optim.AdamW(net.parameters(), 1e-3, weight_decay=1e-3)
         for s in range(steps):
             opt.param_groups[0]["lr"] = 1e-3 * (1 - s / steps)
@@ -138,7 +147,7 @@ def train(data, target, without):
             judge(net, rows, f"pages not seen, part {f + 1}")
         with torch.no_grad():
             p = net(X[rows]).softmax(1).cpu().numpy()
-        dropped += rows[(p.argmax(1) != y[rows]) & (p.max(1) > 0.6)].tolist()
+        dropped += rows[(p.argmax(1) != y[rows]) & (p.max(1) > 0.6) & ~z["hand"][rows]].tolist()
     use[dropped] = False
     print(f"left out {len(dropped)} doubtful examples:", ", ".join(f"{z['names'][i]} {CLASSES[y[i]]}" for i in dropped[:20]))
     if without:

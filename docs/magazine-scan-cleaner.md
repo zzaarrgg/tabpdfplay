@@ -110,12 +110,18 @@ in the list (Icky Thump, Space Oddity in the Beginner's Special) have no tab pri
   pixels were handled wrongly at first; a check of where the staves are on all 345 pages showed
   that the first fix changes only the four tab lines it was meant for.
 
+## Second labelling round (2026-12-18)
+
+Ed labelled 41 beats of the 41 new songs. Most misreads were two digits seen as one: a string line
+through a 12 or 14 (Paranoid in Circus), or small type. The digit finder now cuts boxes too wide for
+one digit, and string names printed after the clef are removed. The network was retrained on all 52
+songs plus 396 digits read by eye (`scripts/tab-digit-labels.json`). On Ed's digits, with a network
+trained without them, it went from 84.6% to 96.9% right; unsure digits over the 52 songs went from 195 to 20; and
+Paranoid from 48% to 86% of beats matching Guitar Pro. Regression set unchanged at 75/77.
+
 ## Still wrong
 
 - The rhythm of 12/8 songs (Boom Boom): four quarter notes to a bar are assumed.
-- String lines printed through the digits (Paranoid in Circus, cleaned with `--slack 1.5`): 12
-  and 14 are read as 2 and 4.
-- String names printed at the start of a staff (Bat Country's harmony solo) are read as frets.
 - Trills, pick scrapes, harmonics and whammy bar parts (Satch Boogie) get a wrong rhythm or none.
 
 - Groups of 5 and 7, and 4:3 or 2:3 groups, are drawn as plain notes.

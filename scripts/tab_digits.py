@@ -18,6 +18,7 @@ MODEL = Path(__file__).with_name("tab-digits.onnx")
 CLASSES = "0123456789x/"  # "/" is a slide, an arc or anything else that is no fret
 SURE = 0.8
 ONE = 0.9  # two digits whose middles are closer than this, in string spacings, are one number
+JOINED = 0.77  # a box wider than this, in string spacings, holds two digits
 HALF = 20  # half the side of the square the network sees, at 32 px between strings
 
 
@@ -44,7 +45,7 @@ def find(clean, rows, x0, x1, sp):
         if x < x0 or x + w > x1 or area < 6 or w > 1.1 * sp or a < rows[j] - 0.6 * sp or b > rows[j] + 0.6 * sp:
             continue
         parts[j].append([x, a, x + w, b])
-    out = []
+    out, thin = [], []
     for j, ps in enumerate(parts):
         ps.sort(key=lambda p: p[0] - p[2])  # widest first
         done = []
@@ -58,8 +59,10 @@ def find(clean, rows, x0, x1, sp):
             else:
                 done.append(p)
         for a, b, c, d in done:
-            if 0.5 * sp < d - b < 0.98 * sp and 0.12 * sp < c - a and abs((b + d) / 2 - rows[j]) < 0.3 * sp:
-                out.append((a, b, c, d, j))
+            if 0.5 * sp < d - b < 0.98 * sp and abs((b + d) / 2 - rows[j]) < 0.3 * sp:
+                (out if 0.12 * sp < c - a else thin).append((a, b, c, d, j))
+    # The 1 of a small 12 can be a hairline: it counts with another digit close after it.
+    out += [t for t in thin if t[2] - t[0] > 0.06 * sp and any(o[4] == t[4] and 0 < o[0] - t[2] < 0.35 * sp and o[2] - o[0] > 0.25 * sp and abs(o[3] - t[3]) < 0.12 * sp and abs(o[1] - t[1]) < 0.12 * sp for o in out)]
     # What is higher than the digits here is none; brackets round a held note are kept.
     usual = np.median([d - b for _, b, _, d, _ in out]) if len(out) >= 5 else sp
     return sorted(o for o in out if o[3] - o[1] <= 1.12 * usual or bracket(clean, o))
@@ -107,6 +110,23 @@ def read(views, model=MODEL):
     return [(CLASSES[k], float(v)) for k, v in zip(p.argmax(axis=1), p.max(axis=1))]
 
 
+def cut_joined(clean, raw, boxes, sp, model=MODEL):
+    """Boxes too wide for one digit, cut in two where there is least ink: string lines or
+    small type can join the two digits of a 12. Only an x or a slide is that wide."""
+    wide = [b for b in boxes if b[2] - b[0] > JOINED * sp]
+    sign = {b for b, (g, sure) in zip(wide, read(look(raw, wide, sp), model)) if g in "x/" and sure >= SURE}
+    out = []
+    for box in boxes:
+        a, b, c, d, j = box
+        if c - a <= JOINED * sp or box in sign:
+            out.append(box)
+            continue
+        ink, w = (clean[b:d, a:c] < 200).sum(axis=0), c - a
+        k = a + int(0.35 * w) + int(ink[int(0.35 * w) : int(0.65 * w)].argmin())
+        out += [(a, b, k, d, j), (k, b, c, d, j)]
+    return sorted(out)
+
+
 @lru_cache
 def type_of(glyph, height):
     """A digit in Helvetica, black on white, cut to its ink."""
@@ -122,7 +142,7 @@ def type_of(glyph, height):
 def redraw(clean, raw, rows, x0, x1, sp, model=MODEL):
     """Set the digits of one staff in type, in `clean`. Returns the digits read:
     [{x0, x1, y, string, glyph, sure}], with those left as printed too."""
-    boxes = find(clean, rows, x0, x1, sp)
+    boxes = cut_joined(clean, raw, find(clean, rows, x0, x1, sp), sp, model)
     seen = [("/", 1.0) if bracket(clean, b) else s for b, s in zip(boxes, read(look(raw, boxes, sp), model))]
     out = [{"x0": a, "x1": c, "y": (b + d) // 2, "string": j + 1, "glyph": g, "sure": round(v, 3)} for (a, b, c, d, j), (g, v) in zip(boxes, seen)]
     # The two digits of a number are set together, as close as the reader expects them; or
