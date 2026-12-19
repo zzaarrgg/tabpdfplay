@@ -9,9 +9,9 @@
  * a project rebuilds exactly the same bars without the server.
  */
 import * as alphaTab from '@coderline/alphatab';
-import { arrange, type Bar, type BarLength, type BarPlace, type Beat, type Detection, type Detector, type TranscribeResponse } from '@tabpdfplay/shared';
+import { arrange, type Bar, type BarLength, type BarPlace, type Beat, type Detection, type Detector, type TranscribeResponse, DEFAULT_DETECTOR } from '@tabpdfplay/shared';
 import { carryTimes, type Score, type ScoreBar } from '../model/score';
-import { toAlphaTab } from '../playback/toAlphaTab';
+import { noteShading, toAlphaTab } from '../playback/toAlphaTab';
 import type { Tuning } from '../model/tuning';
 import { base64ToBytes } from '../state/project';
 
@@ -169,7 +169,7 @@ export function addCut(cuts: [number, number][] | undefined, cut: [number, numbe
 }
 
 /** Send a file to the server to be transcribed, its notes found by `detector`. */
-export async function transcribeFile(file: File, detector: Detector = 'basic-pitch', signal?: AbortSignal): Promise<{ detection: Detection; audio: File }> {
+export async function transcribeFile(file: File, detector: Detector = DEFAULT_DETECTOR, signal?: AbortSignal): Promise<{ detection: Detection; audio: File }> {
   let res: Response;
   try {
     res = await fetch(`/api/transcribe?detector=${detector}`, {
@@ -283,7 +283,7 @@ export function transcriptionToScore(
       bars: scoreBars.map((b, i) => ({ ...b, bar: bars[i], timeSignature: times[i] })),
       tuning: t.tuning,
     };
-    return toAlphaTab(ours, { title });
+    return toAlphaTab(ours, { title, shade: noteShading });
   };
   return { score: scoreWith([]), scoreWith, warnings, timeSignature, timing, marks };
 }

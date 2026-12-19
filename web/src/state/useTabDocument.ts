@@ -43,6 +43,7 @@ import {
   type SavedTranscription,
 } from '../ingest/mediaFile';
 import { musicFont } from '../playback/usePlayer';
+import { noteShading, type NoteShading } from '../playback/toAlphaTab';
 import { describeTuning } from '../model/tuning';
 import { applyEdits, barId, barIdAt, barsById, carryEdits, editsFromLines, parseBarId, recordEdits, recutEdits, type BarEdits, type DrawnBar } from './barEdits';
 
@@ -339,12 +340,13 @@ function replaceLines(d: DocData, si: number, now: { pages: Page[]; systems: Sys
 }
 
 /** The document with `edits`, and the recordings and score files whose bars they change (or
- *  all of them) drawn again with them. */
-function withEdits(d: DocData, edits: BarEdits, all = false): DocData {
+ *  all of them, or those `all` picks) drawn again with them. */
+function withEdits(d: DocData, edits: BarEdits, all: boolean | ((src: Source) => boolean) = false): DocData {
   let next: DocData = { ...d, edits };
   d.sources.forEach((src, si) => {
     const from = src.drawable;
-    if (!from || (!all && from.ids.every((id) => edits[id] === d.edits[id]))) return;
+    const redraw = typeof all === 'function' ? all(src) : all;
+    if (!from || (!redraw && from.ids.every((id) => edits[id] === d.edits[id]))) return;
     const was = next.sources[si];
     const own = linesOf(next, was);
     const start = { page: was.firstPage, system: own[0]?.index ?? 0, bar: own[0]?.firstBar ?? 0 };
@@ -415,8 +417,10 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
           try {
             const d = ref.current;
             const start = { source: d.sources.length, page: d.pages.length, system: d.systems.length, bar: barTotal(d.systems) };
-            // New recordings are heard as those already here are.
-            const detector = d.sources.find((src) => src.transcription)?.transcription?.detection.detector;
+            // New recordings are heard as those already here are (saved without a detector:
+            // Basic Pitch); the first by DEFAULT_DETECTOR.
+            const heard = d.sources.find((src) => src.transcription)?.transcription?.detection;
+            const detector = heard && (heard.detector ?? 'basic-pitch');
             const loaded = await loadSource(file, start, chooseRef.current, { tuning: d.tuning, detector, onProgress: setProgress }).finally(() =>
               setProgress(undefined),
             );
@@ -791,6 +795,16 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
       rebuild(recordingFiles(), true);
     },
     [update, rebuild],
+  );
+
+  /** Shade recordings' fret numbers by how loud they were heard and how likely they were
+   *  played, and draw them again. */
+  const setNoteShading = useCallback(
+    (shading: Partial<NoteShading>) => {
+      Object.assign(noteShading, shading);
+      update((d) => withEdits(d, d.edits, (src) => !!src.transcription));
+    },
+    [update],
   );
 
   /** What each detector heard in each recording, so switching again is instant. */
@@ -1215,6 +1229,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
     editedSystem,
     setTuning,
     setRecordingCounting,
+    setNoteShading,
     setDetector,
     barSource,
     deleteBars,

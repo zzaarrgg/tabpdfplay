@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as alphaTab from '@coderline/alphatab';
 import type { Score } from '../model/score';
-import { barAtTick, barStartTicks, DEFAULT_PROGRAM, toAlphaTab } from './toAlphaTab';
+import { applyVelocities, barAtTick, barStartTicks, DEFAULT_PROGRAM, toAlphaTab } from './toAlphaTab';
 import { getMusicFontFamily } from '../ingest/scoreFile';
 import { playableTime, tickToTime, timeToTick, type SyncMap } from './recordingSync';
 
@@ -30,6 +30,8 @@ export interface PlayerOptions {
   hear?: Hear;
   /** Loop this many bars, from where the loop was turned on or last moved to (playLoopFrom); 0 = no loop. */
   loopBars?: number;
+  /** Play notes of recordings as loud as they were heard. */
+  velocity?: boolean;
 }
 
 export interface PlayerState {
@@ -100,6 +102,8 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
   const recordingMode = opts.hear === 'recording' && !!media;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const apiRef = useRef<alphaTab.AlphaTabApi | null>(null);
+  /** The score last given to the player. */
+  const loadedRef = useRef<alphaTab.model.Score | null>(null);
   const startsRef = useRef<number[]>([]);
   const endsRef = useRef<number[]>([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -189,6 +193,10 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
       setState((s) => ({ ...s, playing: false }));
     });
     api.error.on((e) => setState((s) => ({ ...s, error: e.message })));
+    // Notes of recordings at the velocity they were heard, when asked (toAlphaTab).
+    api.midiLoad.on((file) => {
+      if (loadedRef.current) applyVelocities(loadedRef.current, file);
+    });
 
     return () => {
       api.destroy();
@@ -200,7 +208,8 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
   const currentTick = useCallback(() => (modeRef.current ? liveRef.current.tick : (apiRef.current?.tickPosition ?? 0)), []);
 
   // Rebuild alphaTab's score when ours changes (e.g. more lines parsed), keeping position.
-  const atScore = useMemo(() => (score.bars.length ? toAlphaTab(score, { program }) : null), [score, program]);
+  const velocity = !!opts.velocity;
+  const atScore = useMemo(() => (score.bars.length ? toAlphaTab(score, { program, velocity }) : null), [score, program, velocity]);
   useEffect(() => {
     const api = apiRef.current;
     if (!api || !atScore) return;
@@ -238,6 +247,7 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
       }, 0);
     };
     api.midiLoaded.on(restore);
+    loadedRef.current = atScore;
     api.renderScore(atScore, [0]);
     return () => {
       api.midiLoaded.off(restore);

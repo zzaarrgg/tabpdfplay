@@ -122,8 +122,10 @@ Both start the server (port 8787) and the web app. Stop them with Ctrl+C.
   editor: fast passages, ringing chords and string noise can produce extra or missing
   notes, and the rhythm follows the beats heard, so loose timing can come out as odd note
   lengths.
-- **Notes by** (shown once a recording is added) chooses what finds the notes. **Basic
-  Pitch** is the default. The **Guitar model** is trained on guitar recordings and found
+- **Notes by** (shown once a recording is added) chooses what finds the notes. The
+  **Guitar model** is the default; a recording added beside others is heard by the same
+  detector as those, so a project made with **Basic Pitch** stays with it. The Guitar
+  model is trained on guitar recordings and found
   more of the notes, with fewer wrong ones, on our test recordings, above all in chords. It
   takes longer (about half a minute per minute of recording without a GPU) and may do less
   well on electric guitar. Switching finds the notes again from the recording kept in the
@@ -168,6 +170,22 @@ Both start the server (port 8787) and the web app. Stop them with Ctrl+C.
   passage by ear with the switch on Recording; like Time, it rebuilds the recording and
   drops edits to it. Recordings transcribed before note attacks were measured keep all
   their notes. The Guitar model needs no such clean-up, so there the tick box is hidden.
+- **Show velocity** shades each fret number of a recording by how loud it was heard: quiet
+  notes light grey, loud ones black. It goes by the piece's own range, so a few very quiet
+  or loud notes don't flatten the rest. **Show confidence** (Basic Pitch only) colours
+  notes that were probably not played red and sure ones black; with **All notes** ticked
+  you see the doubtful notes that would otherwise be left out. Ticked together, doubtful
+  quiet notes are pale red. Notes you add yourself stay black.
+- **Playback with velocity** plays each note of a recording's tab as loud as it was heard,
+  allowing for how loud the chosen guitar sound plays each pitch, so the tab's dynamics
+  follow the recording's, quiet stray notes included.
+  - Both go by each note's loudness as measured in the recording when it was transcribed.
+    Recordings transcribed before this was measured use the note detector's own idea of
+    loudness, which is rough with Basic Pitch and missing with the Guitar model (there,
+    nothing is shaded and every note plays alike). To measure it, add the recording file
+    itself again (a project keeps what was heard, so opening it doesn't transcribe again);
+    the server redoes its saved transcription once. Edits to the old one don't carry over.
+  - To check how closely playback follows a recording, see `web/scripts/velocity.ts`.
 - The **Tab / Recording** switch in the player chooses what you hear: the tab played, or
   the recording itself, with the cursor following it bar by bar. Press **T** to switch. Clicking a bar, the
   arrow keys and the BPM control work in both: lowering the BPM slows the recording down

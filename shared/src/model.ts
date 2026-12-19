@@ -17,6 +17,13 @@ export interface Note {
   legato: boolean;
   slide: Slide;
   bend: { semitones: number; release: boolean } | null;
+  /** How loud it was heard, 0-1, as the note detector judged it (notes of recordings only). */
+  velocity?: number;
+  /** How loud its start was heard in the recording, in dB (see DetectedNote.level). */
+  level?: number;
+  /** Chance it was really played, 0-1, from the note filter (likely.ts; notes of recordings
+   *  whose attacks were measured only). */
+  chance?: number;
 }
 
 export interface Beat {

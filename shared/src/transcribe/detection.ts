@@ -11,8 +11,12 @@ export const DetectedNote = z.object({
   end: z.number(),
   /** MIDI note number. */
   pitch: z.number().int().min(0).max(127),
-  /** Loudness, 0-1. */
+  /** Loudness, 0-1, as the detector judged it (the guitar model's is all but constant). */
   velocity: z.number().min(0).max(1),
+  /** How loud its start was heard, in dB: its pitch and two harmonics over the 12-58 ms
+   *  after it starts (server/transcribe measure_levels; absent in older transcriptions).
+   *  Measured the same way on what the app plays, so playback can match it. */
+  level: z.number().optional(),
   /** The attack (server/transcribe measure_attacks; absent in older transcriptions, and
    *  from the guitar detector, whose notes need no clean-up):
    *  how much louder the pitch gets at the start, and how far its vibration's phase
@@ -26,6 +30,10 @@ export type DetectedNote = z.infer<typeof DetectedNote>;
 /** What finds the notes: Basic Pitch, or a model trained on guitar recordings. */
 export const Detector = z.enum(['basic-pitch', 'guitar']);
 export type Detector = z.infer<typeof Detector>;
+
+/** What finds the notes of a recording added to a document with none yet. (A detection
+ *  saved without `detector` was made by Basic Pitch, from before there was a choice.) */
+export const DEFAULT_DETECTOR: Detector = 'guitar';
 
 export const Detection = z.object({
   version: z.literal(1),

@@ -111,12 +111,16 @@ function lastLines(text: string, n = 3): string {
 
 /**
  * Whether a cached detection exists and has everything the app now uses: entries from
- * before note attacks were measured are redone once (the guitar detector has none).
+ * before note attacks (Basic Pitch; the guitar detector has none) or note levels were
+ * measured are redone once.
  */
 async function isCurrent(jsonFile: string, detector: Detector): Promise<boolean> {
   try {
-    const body = JSON.parse(await fs.readFile(jsonFile, 'utf8')) as { notes?: { phaseMean?: number }[] };
-    return Array.isArray(body.notes) && (detector === 'guitar' || body.notes.every((n) => typeof n.phaseMean === 'number'));
+    const body = JSON.parse(await fs.readFile(jsonFile, 'utf8')) as { notes?: { phaseMean?: number; level?: number }[] };
+    return (
+      Array.isArray(body.notes) &&
+      body.notes.every((n) => typeof n.level === 'number' && (detector === 'guitar' || typeof n.phaseMean === 'number'))
+    );
   } catch {
     return false;
   }

@@ -80,13 +80,27 @@ export function realChance(features: number[]): number {
 }
 
 /**
- * Leave out notes that probably weren't played. Transcriptions made before attacks were
- * measured are left alone.
+ * Each note's chance of having been played, or null for transcriptions made before attacks
+ * were measured (and the guitar detector's), which the model can't judge.
  */
-export function dropUnlikely(notes: DetectedNote[], tuning: number[], threshold = THRESHOLD): { notes: DetectedNote[]; dropped: number } {
-  if (!notes.length || notes.some((n) => n.rise === undefined || n.phaseMin === undefined || n.phaseMean === undefined)) return { notes, dropped: 0 };
+export function noteChances(notes: DetectedNote[], tuning: number[]): Map<DetectedNote, number> | null {
+  if (!notes.length || notes.some((n) => n.rise === undefined || n.phaseMin === undefined || n.phaseMean === undefined)) return null;
   const sorted = [...notes].sort((a, b) => a.start - b.start || b.pitch - a.pitch);
   const features = noteFeatures(sorted, tuning);
-  const kept = sorted.filter((_, i) => realChance(features[i]) >= threshold);
-  return { notes: kept, dropped: sorted.length - kept.length };
+  return new Map(sorted.map((n, i) => [n, realChance(features[i])]));
+}
+
+/**
+ * Leave out notes that probably weren't played. Transcriptions made before attacks were
+ * measured are left alone. `chances`: from noteChances, if already worked out.
+ */
+export function dropUnlikely(
+  notes: DetectedNote[],
+  tuning: number[],
+  threshold = THRESHOLD,
+  chances = noteChances(notes, tuning),
+): { notes: DetectedNote[]; dropped: number } {
+  if (!chances) return { notes, dropped: 0 };
+  const kept = [...chances].filter(([, c]) => c >= threshold).map(([n]) => n);
+  return { notes: kept, dropped: chances.size - kept.length };
 }

@@ -4,7 +4,7 @@ import { Transport } from './components/Transport';
 import { BeatEditor, type Selection } from './components/BeatEditor';
 import { BarTools } from './components/BarTools';
 import { nearestBeat } from './editor/edits';
-import { DEFAULT_PROGRAM } from './playback/toAlphaTab';
+import { DEFAULT_PROGRAM, noteShading, type NoteShading } from './playback/toAlphaTab';
 import { usePlayer, type Hear, type RecordingMedia } from './playback/usePlayer';
 import { liveTick, useCursor } from './playback/useCursor';
 import { barStartNear, buildTimeline, cursorAt, tickAtClick } from './playback/timeline';
@@ -50,6 +50,12 @@ export default function App() {
   const detector: Detector = recording?.transcription?.detection.detector ?? 'basic-pitch';
   const [showLayout, setShowLayout] = useState(false);
   const [showNotes, setShowNotes] = useState(true);
+  const [shading, setShading] = useState<NoteShading>(() => ({ ...noteShading }));
+  const [playVelocity, setPlayVelocity] = useState(false);
+  const shade = (change: Partial<NoteShading>) => {
+    setShading((was) => ({ ...was, ...change }));
+    doc.setNoteShading(change);
+  };
   const [editMode, setEditMode] = useState(false);
   const [selection, setSelection] = useState<Selection | null>(null);
 
@@ -66,7 +72,7 @@ export default function App() {
     if (!own.length) return undefined;
     return { file: recording.file, firstBar: Math.min(...own.map((s) => s.firstBar)), bars: recording.timing.bars };
   }, [recording, systems]);
-  const player = usePlayer(score, bpm, program, { media, hear: media ? hear : 'tab', loopBars });
+  const player = usePlayer(score, bpm, program, { media, hear: media ? hear : 'tab', loopBars, velocity: playVelocity });
   const barLabels = useMemo(() => {
     let last = 0;
     return score.bars.map((b) => String((last = b.bar?.number ?? last + 1)));
@@ -558,6 +564,27 @@ export default function App() {
             />
             All notes
           </label>
+        )}
+        {recording && (
+          <>
+            <label className="toggle" title="Play each note of the tab as loud as it was heard, against the rest of the piece">
+              <input type="checkbox" checked={playVelocity} onChange={(e) => setPlayVelocity(e.target.checked)} />
+              Playback with velocity
+            </label>
+            <label className="toggle" title="Fret numbers of quiet notes light grey, loud ones black, against the rest of the piece">
+              <input type="checkbox" checked={shading.loudness} onChange={(e) => shade({ loudness: e.target.checked })} />
+              Show velocity
+            </label>
+            {detector === 'basic-pitch' && (
+              <label
+                className="toggle"
+                title="Fret numbers of notes that were probably not played red, sure ones black. With All notes, those that would be left out show too"
+              >
+                <input type="checkbox" checked={shading.confidence} onChange={(e) => shade({ confidence: e.target.checked })} />
+                Show confidence
+              </label>
+            )}
+          </>
         )}
         {pages.length > 0 && (
           <>

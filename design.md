@@ -596,6 +596,47 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
   0.30 it is joined to the note before. That joins a third of notes heard twice and 2%
   of real re-plucks: note precision 65.8% → 68.1%, recall 83.5% → 82.7%. Older
   transcriptions (no attacks) are left alone; the editor's Join tools remain for the rest.
+- **Loudness and confidence on the tab.** Each fretted note of a recording keeps its
+  detected `velocity`, its measured `level` and, where the model could judge it, its
+  `chance` (`Note` in `model.ts`; chances are worked out even with All notes, so the notes
+  that would be left out can be seen). alphaTab notes have nowhere to hold them, so
+  `toAlphaTab` keeps them in a WeakMap by alphaTab note, and `scoreToNotes` reads them
+  back; that's how they reach the parsed bars, edits and the player.
+  - **Level, not the detectors' velocity.** The server measures every note's `level`
+    (`measure_levels`): dB of its pitch and two harmonics (weighted 1, 0.6, 0.4) over the
+    12-58 ms after it starts, on the CQT already made for attacks. The guitar model's
+    velocities are 99 or 100 of 128 for every note (its velocity output was never
+    trained on guitar loudness), and Basic Pitch's correlate only 0.40 with level on the
+    Forcione recording. Velocities whose 5th-95th percentiles are under 0.02 apart are
+    ignored (`loudnessScale`); older transcriptions without levels fall back to them.
+  - **Shading** goes by level (else velocity) from the piece's 5th to its 95th
+    percentile. Fret numbers are coloured with alphaTab's note styles: red by 1 - chance
+    (fully red at 0.2), then lightened towards white by quietness, at most to 72% so
+    they stay readable.
+  - **Playback matches the recording.** `web/scripts/velocity.ts calibrate` renders notes
+    through the app's own synth (alphaSynth offline, sonivox.sf2) and measures them the
+    same way: the synth's level is the same curve of velocity for every pitch and sound
+    (about 20 log10 of velocity, within 0.9 dB), plus a loudness per pitch and sound
+    (low notes about 8 dB louder than high ones on the steel guitar). `synthLevels.ts`
+    holds both. Each note gets the velocity that makes the synth play its pitch as loud
+    as the recording, with the piece's loudest notes (98th percentile, against the
+    synth's pitch) at 127, and none below 10. `velocity.ts compare` renders a project's
+    tab and measures each note against the recording. Forcione recording, steel guitar:
+    | | corr. with recording | error sd | note-to-note corr. | step sd (recording) |
+    |---|---|---|---|---|
+    | one velocity (before) | 0.27 | 5.2 dB | 0.24 | 2.5 (6.2) dB |
+    | level onto p-ff, linearly | 0.74 | 3.6 dB | 0.74 | 3.6 dB |
+    | matched (guitar model) | 0.93 | 1.9 dB | 0.92 | 5.7 dB |
+    | matched (Basic Pitch) | 0.92 | 1.9 dB | 0.90 | 5.5 (5.6) dB |
+
+    Nylon guitar: 0.92. Velocities are set in the MIDI alphaTab makes (`midiLoad`,
+    `applyVelocities`), each note-on found by its start tick and pitch. Rejected:
+    alphaTab's dynamics, 16 velocity apart, which sounded warbled (a third of successive
+    beats jumped 32 or more, as notes heard nearly alike fell either side of a step);
+    smoothing loudness over the passage, which would hide quiet false notes. The offline
+    synth gives NaN samples at 22.05 kHz, so the scripts render at 44.1 kHz and resample.
+  - The shading is a module setting (`noteShading`) that recordings' pages are redrawn
+    with; it is part of each page's content key, so drawn pages are repainted.
 - **Notes that probably weren't played (`likely.ts`).** After notes heard twice are
   joined, 30% of the notes left are still false on GuitarSet (`eval/guitarset/false_notes.py`
   sorts them by cause): one pluck found twice ~50 ms apart, or a real note found 50-150 ms

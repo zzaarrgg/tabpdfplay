@@ -4,7 +4,7 @@
                             [--detector basic-pitch|guitar] [--device auto]
 
 Writes JSON matching shared/src/transcribe/detection.ts:
-    {version, duration, notes: [{start, end, pitch, velocity, rise, phaseMin, phaseMean}],
+    {version, duration, notes: [{start, end, pitch, velocity, level, rise, phaseMin, phaseMean}],
      beats, downbeats, device, detector, beatNotes (with --detector guitar)}
 
 - ffmpeg reads any audio or video file and gives mono 22.05 kHz audio (and, with
@@ -177,7 +177,64 @@ ATTACK_HOP = 256  # samples: 11.6 ms at 22.05 kHz
 REPEAT_GAP = 0.03  # seconds; as in shared/src/transcribe/repeats.ts
 
 
-def measure_attacks(audio, sr: int, notes: list[dict]) -> None:
+class NoteSpectrum:
+    """A constant-Q spectrum of the recording (3 bins a semitone from C1), for measuring notes."""
+
+    LOWEST, PER_SEMITONE = 24, 3
+
+    def __init__(self, audio, sr: int):
+        import numpy as np
+        import librosa
+
+        n_bins = 96 * self.PER_SEMITONE
+        with quiet_imports():
+            self.spec = np.abs(
+                librosa.cqt(
+                    np.asarray(audio, dtype=np.float32),
+                    sr=sr,
+                    hop_length=ATTACK_HOP,
+                    fmin=librosa.midi_to_hz(self.LOWEST),
+                    n_bins=n_bins,
+                    bins_per_octave=12 * self.PER_SEMITONE,
+                )
+            )
+        self.sr = sr
+
+    def frame(self, t: float) -> int:
+        return int(round(t * self.sr / ATTACK_HOP))
+
+    def energy(self, pitch: int, f0: int, f1: int) -> float:
+        """Mean over frames f0..f1 of the pitch and two harmonics (weighted 1, 0.6, 0.4)."""
+        import numpy as np
+
+        n_bins, frames = self.spec.shape
+        f0, f1 = max(0, f0), min(frames, f1)
+        if f1 <= f0:
+            return 0.0
+        total = 0.0
+        for harmonic, weight in ((1, 1.0), (2, 0.6), (3, 0.4)):
+            b = int(round((pitch - self.LOWEST + 12 * np.log2(harmonic)) * self.PER_SEMITONE))
+            if b + 1 < n_bins:
+                total += weight * float(self.spec[max(0, b - 1) : b + 2, f0:f1].max(axis=0).mean())
+        return total
+
+
+def measure_levels(spectrum: NoteSpectrum, notes: list[dict]) -> None:
+    """
+    Add to each note `level`: how loud its start was, in dB: its pitch and two harmonics over
+    the 12-58 ms after it starts. The detectors' own velocities say little about this (Basic
+    Pitch's correlate 0.40 with it on the Forcione recording; the guitar model's are all but
+    constant), and it can be measured the same way on what the app plays back, which is how
+    playback is matched to the recording (web/src/playback/synthLevels.ts).
+    """
+    import numpy as np
+
+    for n in notes:
+        f = spectrum.frame(n["start"])
+        n["level"] = round(20 * float(np.log10(max(spectrum.energy(n["pitch"], f + 1, f + 5), 1e-9))), 1)
+
+
+def measure_attacks(audio, sr: int, notes: list[dict], spectrum: NoteSpectrum | None = None) -> None:
     """
     Add to each note what tells a real pluck from a ringing note heard again (evaluated on
     GuitarSet, eval/guitarset):
@@ -196,24 +253,7 @@ def measure_attacks(audio, sr: int, notes: list[dict]) -> None:
     if not notes:
         return
     y = np.asarray(audio, dtype=np.float32)
-    lowest, per_semitone = 24, 3
-    n_bins = 96 * per_semitone
-    with quiet_imports():
-        spec = np.abs(
-            librosa.cqt(y, sr=sr, hop_length=ATTACK_HOP, fmin=librosa.midi_to_hz(lowest), n_bins=n_bins, bins_per_octave=12 * per_semitone)
-        )
-    frames = spec.shape[1]
-
-    def energy(pitch: int, f0: int, f1: int) -> float:
-        f0, f1 = max(0, f0), min(frames, f1)
-        if f1 <= f0:
-            return 0.0
-        total = 0.0
-        for harmonic, weight in ((1, 1.0), (2, 0.6), (3, 0.4)):
-            b = int(round((pitch - lowest + 12 * np.log2(harmonic)) * per_semitone))
-            if b + 1 < n_bins:
-                total += weight * float(spec[max(0, b - 1) : b + 2, f0:f1].max(axis=0).mean())
-        return total
+    energy = (spectrum or NoteSpectrum(audio, sr)).energy
 
     sos_cache: dict[tuple[int, int], object] = {}
 
@@ -312,8 +352,10 @@ def transcribe(src: Path, audio_out: Path | None, device: str, detector: str = "
         log(f"notes: {len(notes)} found on {note_device} in {time.monotonic() - t0:.1f}s")
 
         t0 = time.monotonic()
-        measure_attacks(audio, sr, notes)
-        log(f"attacks: measured in {time.monotonic() - t0:.1f}s")
+        spectrum = NoteSpectrum(audio, sr)
+        measure_attacks(audio, sr, notes, spectrum)
+        measure_levels(spectrum, notes)
+        log(f"attacks and levels: measured in {time.monotonic() - t0:.1f}s")
 
         beat_notes = None
         if detector == "guitar":
@@ -328,6 +370,7 @@ def transcribe(src: Path, audio_out: Path | None, device: str, detector: str = "
             except OSError as e:
                 raise TranscribeError(f"The guitar model could not be loaded ({e}). It is downloaded from huggingface.co the first time.") from e
             log(f"guitar notes: {len(notes)} found on {note_device} in {time.monotonic() - t0:.1f}s")
+            measure_levels(spectrum, notes)
 
         t0 = time.monotonic()
         beats, downbeats, beat_device = detect_beats(audio, sr, device)

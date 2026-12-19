@@ -8,6 +8,7 @@ import * as alphaTab from '@coderline/alphatab';
 import { DURATIONS, type Bar, type Beat, type Duration, type Note, type ParsedSystem, type Slide } from '@tabpdfplay/shared';
 import type { SystemRef } from './analyse';
 import type { Page } from './loadFile';
+import { heardOf, noteShading } from '../playback/toAlphaTab';
 
 const { model } = alphaTab;
 
@@ -139,6 +140,8 @@ function toNote(n: alphaTab.model.Note): Note {
     legato: n.isHammerPullOrigin,
     slide,
     bend,
+    // Notes of recordings, made by toAlphaTab.
+    ...heardOf(n),
   };
 }
 
@@ -390,5 +393,5 @@ function pageContent(layout: ScoreLayout, k: number, drawn: Bar[], edited: (Bar 
   const lines = layout.systems.flatMap((s, i) => (layout.systemPage[i] === k ? [{ ...s, first: layout.systemFirstBar[i] }] : []));
   const first = Math.max(0, (lines[0]?.first ?? 0) - 1);
   const last = lines.length ? lines[lines.length - 1].first + lines[lines.length - 1].bars.length : 0;
-  return JSON.stringify([layout.pages[k].height, lines, drawn.slice(first, last + 1), edited.slice(first, last + 1).map((b) => !!b)]);
+  return JSON.stringify([layout.pages[k].height, lines, drawn.slice(first, last + 1), edited.slice(first, last + 1).map((b) => !!b), noteShading]);
 }

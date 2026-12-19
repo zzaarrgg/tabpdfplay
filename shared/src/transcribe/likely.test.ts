@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DetectedNote } from './detection.ts';
-import { dropUnlikely, noteFeatures, realChance } from './likely.ts';
+import { dropUnlikely, noteChances, noteFeatures, realChance } from './likely.ts';
 import { FEATURES, TREES } from './likelyModel.ts';
 
 const STANDARD = [64, 59, 55, 50, 45, 40];
@@ -43,5 +43,20 @@ describe('notes that probably were not played', () => {
       { start: 1.01, end: 1.05, pitch: 33, velocity: 0.05 },
     ];
     expect(dropUnlikely(notes, STANDARD)).toEqual({ notes, dropped: 0 });
+    expect(noteChances(notes, STANDARD)).toBeNull();
+  });
+
+  it('leaves out the notes whose chance is under the threshold', () => {
+    const notes: DetectedNote[] = [
+      { start: 1, end: 2, pitch: 45, velocity: 0.8, rise: 5, phaseMin: 1, phaseMean: 1.5 },
+      { start: 1.01, end: 1.5, pitch: 57, velocity: 0.4, rise: 1, phaseMin: 0.2, phaseMean: 0.5 },
+      { start: 1.3, end: 1.6, pitch: 46, velocity: 0.5, rise: 2, phaseMin: 0.5, phaseMean: 1 },
+    ];
+    const chances = noteChances(notes, STANDARD)!;
+    expect([...chances.keys()]).toEqual(notes);
+    for (const threshold of [0, 0.3, 0.5, 0.9, 1.01]) {
+      const kept = notes.filter((n) => chances.get(n)! >= threshold);
+      expect(dropUnlikely(notes, STANDARD, threshold)).toEqual({ notes: kept, dropped: notes.length - kept.length });
+    }
   });
 });

@@ -17,7 +17,7 @@ import { beatPosition, buildGrid, tempoMarks, timeAtBeat, type BeatGrid } from '
 import { placeBars, SIXTEENTH, type BarLength } from './bars.ts';
 import { fretChords, type Position } from './fretting.ts';
 import { findMetre } from './metre.ts';
-import { dropUnlikely } from './likely.ts';
+import { dropUnlikely, noteChances } from './likely.ts';
 import { joinRepeats } from './repeats.ts';
 
 const QUARTER = 24; // ticks per quarter note
@@ -109,9 +109,12 @@ export interface Arrangement {
 }
 
 /** A chord: notes that start on the same tick. */
+/** A note heard, with its chance of having been played if the model could judge it. */
+type Heard = DetectedNote & { chance?: number };
+
 interface Event {
   tick: number;
-  notes: DetectedNote[];
+  notes: Heard[];
   /** Tick where the longest note ends. */
   endTick: number;
   /** Seconds: first note's start, and the longest note's end. */
@@ -315,9 +318,13 @@ export function arrange(detection: Detection, opts: ArrangeOptions): Arrangement
   }
   const repeats = opts.keepRepeats ? { notes: inRange, joined: 0 } : joinRepeats(inRange);
   if (repeats.joined) warnings.push(`${repeats.joined} notes heard twice while ringing were joined to the note before.`);
-  const likely = opts.keepUnlikely ? { notes: repeats.notes, dropped: 0 } : dropUnlikely(repeats.notes, opts.tuning);
+  // Worked out even when all notes are kept, so the doubtful ones can be shown.
+  const chances = noteChances(repeats.notes, opts.tuning);
+  const likely = opts.keepUnlikely ? { notes: repeats.notes, dropped: 0 } : dropUnlikely(repeats.notes, opts.tuning, undefined, chances);
   if (likely.dropped) warnings.push(`${likely.dropped} notes that were probably not played were left out.`);
-  const notes = dropOvertones(likely.notes).sort((a, b) => a.start - b.start || b.pitch - a.pitch);
+  const notes: Heard[] = dropOvertones(likely.notes)
+    .sort((a, b) => a.start - b.start || b.pitch - a.pitch)
+    .map((x) => (chances?.has(x) ? { ...x, chance: chances.get(x) } : x));
   // The metre is judged from the notes before leaving out unlikely ones: those mostly
   // sit near real note starts, and without them compound time was chosen for 4 more of
   // GuitarSet's 360 tracks (all 4/4).
@@ -356,13 +363,18 @@ export function arrange(detection: Detection, opts: ArrangeOptions): Arrangement
   // Snap starts; group notes starting on the same tick into chords.
   const positions = notes.map((x) => beatPosition(grid, x.start));
   const subdiv: Grid = { beat: BEAT, split: subdivisions(positions, beatCount, compound, slower) };
-  const byTick = new Map<number, DetectedNote[]>();
+  const byTick = new Map<number, Heard[]>();
   notes.forEach((x, i) => {
     const tick = snap(positions[i], subdiv);
     const list = byTick.get(tick) ?? [];
     const same = list.find((y) => y.pitch === x.pitch);
-    if (same) same.end = Math.max(same.end, x.end);
-    else list.push({ ...x });
+    if (same) {
+      // One note heard twice: as loud and as likely as the stronger of them.
+      same.end = Math.max(same.end, x.end);
+      same.velocity = Math.max(same.velocity, x.velocity);
+      if (x.level !== undefined) same.level = Math.max(same.level ?? -Infinity, x.level);
+      if (x.chance !== undefined) same.chance = Math.max(same.chance ?? 0, x.chance);
+    } else list.push({ ...x });
     byTick.set(tick, list);
   });
   let tooMany = 0;
@@ -517,6 +529,9 @@ function everyOtherBeat(beats: number[], notes: DetectedNote[]): number[] {
 }
 
 
+/** Enough precision to see by, without bloating saved projects. */
+const round3 = (v: number) => Math.round(v * 1000) / 1000;
+
 function makeBeat(
   piece: { at: number; len: number; value: Value },
   span: Span,
@@ -537,12 +552,26 @@ function makeBeat(
     notes: [],
   };
   if (span.event === null) return beat;
+  // Positions are in the order of the event's notes.
+  const heard = events[span.event].notes;
   const positions = fingerings[span.event].positions;
   beat.notes = positions
-    .filter((p): p is Position => p !== null)
-    .map(
-      (p): Note => ({ string: p.string, fret: p.fret, dead: false, tie: !first, legato: false, slide: 'none', bend: null }),
-    )
+    .flatMap((p, k): Note[] => {
+      if (!p) return [];
+      const { velocity, level, chance } = heard[k];
+      return [{
+        string: p.string,
+        fret: p.fret,
+        dead: false,
+        tie: !first,
+        legato: false,
+        slide: 'none',
+        bend: null,
+        velocity: round3(velocity),
+        ...(level !== undefined && { level }),
+        ...(chance !== undefined && { chance: round3(chance) }),
+      }];
+    })
     .sort((a, b) => a.string - b.string);
   if (!beat.notes.length) beat.rest = true;
   return beat;

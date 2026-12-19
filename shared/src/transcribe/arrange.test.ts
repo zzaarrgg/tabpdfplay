@@ -332,3 +332,41 @@ describe('dropOvertones', () => {
     expect(dropOvertones([note(0, 1, 45, 0.8), note(0, 1, 57, 0.7)])).toHaveLength(2);
   });
 });
+
+describe('what was heard of each note', () => {
+  it('keeps how loud each note was, by string', () => {
+    const notes = [note(0, 0.4, 64, 0.9), note(0, 0.4, 40, 0.3), note(0.5, 0.9, 59, 0.6), note(1, 1.4, 55, 0.5), note(1.5, 1.9, 50, 0.7)];
+    const { bars } = arrange(detection(notes), { tuning: STANDARD });
+    const heard = bars.flatMap((b) => b.beats.flatMap((x) => x.notes.map((n) => [n.string, n.fret, n.velocity])));
+    expect(heard).toEqual([
+      [1, 0, 0.9],
+      [6, 0, 0.3],
+      [2, 0, 0.6],
+      [3, 0, 0.5],
+      [4, 0, 0.7],
+    ]);
+    // Levels measured in the recording go with them; notes heard twice keep the louder.
+    const leveled = [{ ...note(0, 0.4, 64, 0.8), level: 12.5 }, { ...note(0.005, 0.3, 64, 0.8), level: 14 }, { ...note(0.5, 0.9, 59, 0.6), level: 9 }];
+    const withLevels = arrange(detection(leveled), { tuning: STANDARD }).bars.flatMap((b) => b.beats.flatMap((x) => x.notes.map((n) => n.level)));
+    expect(withLevels).toEqual([14, 9]);
+    // Notes without measured attacks have no chance.
+    expect(bars.flatMap((b) => b.beats.flatMap((x) => x.notes)).every((n) => n.chance === undefined)).toBe(true);
+  });
+
+  it('gives each note its chance of having been played, also when all are kept', () => {
+    const attack = { rise: 5, phaseMin: 1, phaseMean: 1.5 };
+    const notes: DetectedNote[] = [0, 0.5, 1, 1.5].flatMap((t) => [
+      { ...note(t, t + 0.45, 45, 0.8), ...attack },
+      { ...note(t + 0.01, t + 0.2, 57, 0.2), rise: 0.5, phaseMin: 0.1, phaseMean: 0.2 },
+    ]);
+    const chances = (keepUnlikely: boolean) =>
+      arrange(detection(notes), { tuning: STANDARD, keepUnlikely }).bars.flatMap((b) => b.beats.flatMap((x) => x.notes.map((n) => n.chance)));
+    const all = chances(true);
+    expect(all.length).toBeGreaterThan(0);
+    expect(all.every((c) => c !== undefined && c >= 0 && c <= 1)).toBe(true);
+    // Those left out by default were the doubtful ones.
+    const kept = chances(false);
+    expect(kept.every((c) => c! >= 0.4)).toBe(true);
+    expect(Math.min(...all.map((c) => c!))).toBeLessThanOrEqual(Math.min(...kept.map((c) => c!)));
+  });
+});
