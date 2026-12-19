@@ -603,7 +603,7 @@ export default function App() {
             recordingFile && {
               onTap,
               waiting: taps.flat().length,
-              any: !!(recording?.transcription?.barTaps?.length || recording?.transcription?.barStarts?.length),
+              any: !!(recording?.transcription?.barTaps?.length || recording?.transcription?.placedTaps?.length || recording?.transcription?.barStarts?.length),
               problem: tapProblem,
               onUndo: doc.canUndoTaps(recordingFile)
                 ? () => {

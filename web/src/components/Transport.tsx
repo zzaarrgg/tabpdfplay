@@ -168,7 +168,7 @@ export function Transport({ state, controls, bpm, onBpm, program, onProgram, bar
             type="button"
             className="button"
             disabled={disabled}
-            title="Press B (or this) on the first beat of each bar while it plays. Bars are redrawn when you pause: the ones you tapped, and the rest to match. While paused, it starts a bar exactly at the note under the cursor, or takes that away again. Notes and timing don't change"
+            title="Press B (or this) on the first beat of each bar while it plays. Bars are redrawn when you pause: the ones you tapped and those after, up to your next bar start. While paused, it starts a bar exactly at the note under the cursor, or takes that away again. Notes and timing don't change"
             // Act on the press, not the release, and keep focus off the button.
             onMouseDown={(e) => {
               e.preventDefault();

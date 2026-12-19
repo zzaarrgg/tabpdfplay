@@ -145,12 +145,15 @@ Both start the server (port 8787) and the web app. Stop them with Ctrl+C.
   shows in green; when you pause, the bars are redrawn. Only the bar lines, and note lengths
   split or joined at them, change: every note keeps its timing, string and fret, and your
   corrections to notes are kept.
-  - You only need to tap the phrases you're sure of. The rest is filled in with bars of the
-    length you tapped (or the one set under Time), and bar lines are placed where your tapped
-    phrases come back. Taps made while playing needn't be exact: they go to the nearest eighth note.
-  - Where the time signature keeps changing, or the timing is very free, expect to tap more:
-    listen on, and tap a few bars wherever it goes wrong. Tapping a passage again replaces
-    the taps there. Lowering the BPM makes fast passages easier.
+  - A marker changes only the bar it is in and the bars after it, up to your next marker. Bars
+    before it, and from the next marker on, stay as they are. So work from left to right: listen
+    on, and mark a bar wherever it goes wrong.
+  - Bars follow on from each marker at the length set under Time (on Auto, the length you
+    tapped, after three or more taps in a row). A bar left shorter or longer before the next
+    marker is **outlined in red** for you to check. If less than a beat would be left, the bar
+    line moves to your marker instead, making the bar before it longer.
+  - Taps made while playing needn't be exact: they go to the nearest eighth note. Tapping a
+    passage again replaces the taps there. Lowering the BPM makes fast passages easier.
   - While paused, **B** starts a bar exactly on the note under the cursor (click a note
     first), or takes that bar start away again if it was yours. Use it where a tap went to
     the wrong note. The one place a bar can't start is inside a triplet. Green marks under the tab show the bars you tapped.

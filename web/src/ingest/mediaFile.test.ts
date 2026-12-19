@@ -1,7 +1,7 @@
 import * as alphaTab from '@coderline/alphatab';
 import { describe, expect, it } from 'vitest';
 import { arrange, formatBeat, parseBeat, type Detection } from '@tabpdfplay/shared';
-import { addBarStart, addTaps, removeBarStart, addCut, barAnchor, isMediaFile, transcriptionToScore, type SavedTranscription } from './mediaFile';
+import { addBarStart, addTaps, removeBarStart, settleTaps, addCut, barAnchor, isMediaFile, transcriptionToScore, type SavedTranscription } from './mediaFile';
 import { readScoreFile, scoreToNotes } from './scoreFile';
 import { decodeProject, encodeProject } from '../state/project';
 import { STANDARD_TUNING } from '../model/tuning';
@@ -248,6 +248,35 @@ describe('audio and video sources', () => {
       expect(addTaps(two, [5, 7, 9], bars)).toEqual({ barTaps: [[2, 4], [5, 7, 9]], barStarts: [] });
     });
 
+    it('keeps taps where they were drawn when others are changed', () => {
+      const t = threeBars();
+      const beatOf = (b: number) => 0.5 + b * 0.6;
+      const late = [0, 4, 5, 8].map((b) => beatOf(b) + 0.11);
+      const first = transcriptionToScore({ ...t, timeSignature: [4, 4], barTaps: [late] }, 'x');
+      expect(first.timing.placed.placedTaps).toEqual([0, 4, 5, 8].map((b) => expect.closeTo(beatOf(b), 2)));
+      // One set right: too few taps are left to tell that they were late, but they stay.
+      const settled = settleTaps({ barTaps: [late] }, first.timing.placed);
+      expect(settled.barTaps).toBeUndefined();
+      const hints = removeBarStart(settled, first.timing.placed.placedTaps[2], first.timing.bars);
+      expect(hints.placedTaps).toHaveLength(3);
+      const r = transcriptionToScore({ ...t, timeSignature: [4, 4], ...hints }, 'x');
+      expect(r.timing.bars.map((b) => b[0])).toEqual([0, 4, 8].map((b) => expect.closeTo(beatOf(b), 2)));
+    });
+
+    it('replaces a tap beside a bar start set exactly, but not one further off', () => {
+      const bars = Array.from({ length: 10 }, (_, j) => [0, 1, 2, 3, 4].map((k) => j * 2 + k / 2));
+      const placed = { placedTaps: [4, 6, 8], barLengths: [] };
+      expect(addBarStart(placed, 6.25, bars)).toMatchObject({ placedTaps: [4, 8], barStarts: [6.25] });
+      expect(addBarStart(placed, 5.25, bars)).toMatchObject({ placedTaps: [4, 6, 8], barStarts: [5.25] });
+      expect(addTaps(placed, [6.5, 8.5], bars)).toMatchObject({ placedTaps: [4], barTaps: [[6.5, 8.5]] });
+    });
+
+    it('flags bars left another length between bar starts', () => {
+      const t = threeBars();
+      const r = transcriptionToScore({ ...t, timeSignature: [4, 4], barStarts: [0.5 + 6 * 0.6] }, 'x');
+      expect(r.marks.map((m) => m.problem?.split(';')[0])).toEqual([undefined, 'this bar is 2/4 where the bars are 4/4', undefined, undefined]);
+    });
+
     it('saves bar starts set exactly', async () => {
       const audio = new File([new Uint8Array([1])], 'take.m4a', { type: 'audio/mp4' });
       const save = async (barStarts: unknown) =>
@@ -257,7 +286,7 @@ describe('audio and video sources', () => {
     });
 
     it('keeps them in projects', async () => {
-      const t: SavedTranscription = { ...threeBars(), cuts: [[1, 2]], sections: [{ at: 0.6, title: 'Intro' }], pageBreaks: [3] };
+      const t: SavedTranscription = { ...threeBars(), placedTaps: [0.5, 2.9], barLengths: [{ at: 0.5, ticks: 72 }], cuts: [[1, 2]], sections: [{ at: 0.6, title: 'Intro' }], pageBreaks: [3] };
       const audio = new File([new Uint8Array([1])], 'take.m4a', { type: 'audio/mp4' });
       const back = decodeProject(await encodeProject({ files: [audio], transcriptions: [t], results: [], edits: {} }));
       expect(back.transcriptions?.[0]).toEqual(t);

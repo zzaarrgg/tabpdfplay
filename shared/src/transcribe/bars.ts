@@ -1,19 +1,22 @@
 /**
- * Bar lines from the user's taps. The user taps the first beat of bars while listening,
- * for the phrases they understand; this works out the bar lines of the whole recording.
+ * Bar lines from the user's markers. The user says where bars start: by tapping the first
+ * beat of bars while listening, or exactly on a note while paused. This works out the bar
+ * lines of the whole recording.
  *
  * Only bar lines move: every note keeps its place on the timeline of ticks (arrange.ts),
  * so bars can have any length in sixteenth notes and can start between the beats found.
  *
- * 1. Each tap is put on an eighth-note position near it. Bar starts set while paused, with
- *    the cursor on a note, are exact: they go on that note, sixteenths included. A run of taps that is early or late
- *    throughout (reaction, or sound arriving late through wireless headphones) is shifted as
- *    a whole first, so that it falls on note starts.
- * 2. The usual bar length is taken from the taps (unless a time signature was asked for).
- * 3. The rest is filled in by a dynamic-programming search over all sixteenth positions: bars of
- *    the usual length cost nothing, others cost more the further off they are, and bar lines
- *    gain where the music is like the start of a tapped bar (the phrase comes back), and a
- *    little on loud or low notes and on bar starts the beat tracker heard.
+ * A marker changes only the bar it is put in and those after it, up to the next marker:
+ * - Before the first marker the bars are those written without any.
+ * - From each marker, bars of the usual length follow one another to the next. The last one
+ *   has whatever length is left, and is given as `odd` for the user to check. A bar that
+ *   would be shorter than a beat is joined to the one before: the marker moved its bar line.
+ *
+ * Taps are only so exact, so each is put on an eighth-note position near it. A run that is
+ * early or late throughout (reaction, or sound arriving late through wireless headphones) is
+ * shifted as a whole first, so that it falls on note starts. As that depends on the whole
+ * run, it is done once: `taps` and `lengths` in the answer are to be given back as
+ * `placedTaps` and `lengths` next time, so that later changes can't move them.
  */
 
 /** Bar lines are placed on sixteenth notes: positions below count these. */
@@ -26,27 +29,34 @@ export interface BarEvent {
   tick: number;
   /** Seconds into the recording. */
   time: number;
-  pitches: number[];
   /** How strongly it was struck: loudness summed over its notes, low ones counting more. */
   weight: number;
 }
 
+/** From the marker at `at` (seconds) on, bars are usually `ticks` long. */
+export interface BarLength {
+  at: number;
+  ticks: number;
+}
+
 export interface PlaceBarsInput {
-  /** Runs of taps, in seconds: each run was tapped in one go. */
+  /** Runs of taps as made, in seconds: each run was tapped in one go. */
   taps: number[][];
+  /** Earlier taps, as placed then, in seconds. */
+  placedTaps?: number[];
   /** Bar starts set exactly, in seconds. */
   starts?: number[];
+  /** Usual bar lengths taken from earlier taps; not used if `fixed`. */
+  lengths?: BarLength[];
   /** Stretches left out (deleted bars), in seconds: bars end and start at their edges. */
   cuts?: [number, number][];
   events: BarEvent[];
-  /** Bar starts the beat tracker heard, in seconds. */
-  downbeats: number[];
   /** Ticks to cover: the first note's start and the last one's end. */
   from: number;
   to: number;
   /** Ticks per beat (a quarter, or a dotted quarter in compound time). */
   beat: number;
-  /** Usual bar length in ticks, when the taps don't say; `fixed`: the user asked for it. */
+  /** Usual bar length in ticks, unless taps say otherwise; `fixed`: the user asked for it. */
   bar: number;
   fixed: boolean;
   /** Seconds to ticks and back. */
@@ -59,142 +69,135 @@ export interface PlaceBarsInput {
 export interface PlacedBars {
   /** Bar lines in ticks, ascending, covering from..to. */
   lines: number[];
-  /** The lines the user tapped. */
+  /** The lines the user marked. */
   tapped: Set<number>;
-  /** The usual bar length in ticks. */
+  /** Bars (by the tick they start at) that aren't the usual length there, and that length. */
+  odd: Map<number, number>;
+  /** The usual bar length in ticks after the last marker. */
   bar: number;
+  /** All taps as now placed, and the usual lengths, with any that these taps gave. */
+  taps: number[];
+  lengths: BarLength[];
 }
 
-/** Tapped lines closer than this many usual bars are one bar; further apart, taps were
- *  missed (or the phrases between weren't tapped) and bars are filled in. */
-const ONE_BAR = 1.7;
 /** How exactly people tap, in seconds. */
 const TAP_SPREAD = 0.06;
 /** Taps needed in a run to tell whether it is early or late throughout. */
 const MIN_FOR_SHIFT = 4;
 
-const COST = {
-  /** A bar that isn't the usual length, and for each beat it is off by. */
-  irregular: 1.2,
-  perBeat: 0.5,
-  /** A bar that isn't a whole number of beats. */
-  halfBeat: 0.5,
-  /** Nor of eighths: only next to a bar start set there. */
-  sixteenth: 1.5,
-};
-const GAIN = { phrase: 3, accent: 0.5, downbeat: 0.3 };
-/** Being like the middle of a tapped bar speaks less strongly against a bar line than being
- *  like the start of one speaks for it. */
-const AGAINST = 0.4;
-
 export function placeBars(input: PlaceBarsInput): PlacedBars {
   const { events, beat } = input;
-  const at = (tick: number) => Math.round(tick / SIXTEENTH);
+  const at = (time: number) => Math.round(input.tickAt(time) / SIXTEENTH);
   const ok = (i: number) => input.allowed(i * SIXTEENTH);
+  const ascending = (list: number[]) => [...new Set(list)].sort((a, b) => a - b);
   const accents = accentsByPosition(events);
 
-  // Taps and the edges of deleted stretches are certain bar lines.
-  const runs = input.taps.map((run) => snapRun(run, input, accents)).filter((r) => r.length);
-  const exact = (input.starts ?? []).map((t) => at(input.tickAt(t))).filter(ok);
-  const played = runs.flat().filter((i) => !exact.some((e) => Math.abs(e - i) <= EIGHTH));
-  const tapped = [...new Set([...played, ...exact])].sort((a, b) => a - b);
-  const edges = (input.cuts ?? []).map(([a, b]): [number, number] => [nearestOk(input.tickAt(a), ok), nearestOk(input.tickAt(b), ok)]);
-  const inCut = (i: number) => edges.some(([a, b]) => i > a && i < b);
-  const taps = tapped.filter((i) => !inCut(i));
-  const edgeSet = new Set(edges.flat().filter((i) => !inCut(i)));
-  const certain = [...new Set([...taps, ...edgeSet])].sort((a, b) => a - b);
+  const exact = (input.starts ?? []).map(at).filter(ok);
+  const runs = input.taps
+    .map((run) => snapRun(run, input, accents).filter((i) => !exact.some((e) => Math.abs(e - i) <= EIGHTH)))
+    .filter((r) => r.length);
+  const taps = ascending([...(input.placedTaps ?? []).map(at).filter(ok), ...runs.flat()]);
 
-  const usual = input.fixed ? input.bar : usualBar(tapped, beat, input.bar);
-  const bar = usual / SIXTEENTH;
-  const perBeat = beat / SIXTEENTH;
-  const maxBar = Math.max(2 * bar, 4 * perBeat);
+  const edges = (input.cuts ?? []).map(([a, b]): [number, number] => [nearestOk(at(a), ok), nearestOk(at(b), ok)]);
+  const inCut = (i: number) => edges.some(([a, b]) => i > a && i < b);
+  const markers = ascending([...taps, ...exact]).filter((i) => !inCut(i));
+
+  const given = input.fixed ? [] : (input.lengths ?? []).filter((l) => l.ticks > 0 && l.ticks % beat === 0);
+  const lengths = new Lengths(input.bar, given.map((l) => [at(l.at), l.ticks]));
+  if (!input.fixed) {
+    const fresh = new Set(runs.flat());
+    for (const run of runs) {
+      if (run.length < 3) continue;
+      // The bars after a marker that was there before this run stay as they are.
+      const next = markers.find((i) => i > run[0] && !fresh.has(i));
+      lengths.set(run[0], next, usualBar(run, beat, lengths.at(run[0])));
+    }
+  }
+
+  // Deleted stretches have bar lines at their edges, so that nothing beside them is lost;
+  // but not before the first marker, where no bar may change.
+  const start = markers[0] ?? Infinity;
+  const deleted = new Map(edges.filter(([a, b]) => b > a && a >= start));
+  const certain = ascending([...markers, ...[...deleted].flat().filter((i) => !inCut(i))]);
 
   const first = Math.floor(input.from / SIXTEENTH);
   const last = Math.ceil(input.to / SIXTEENTH);
-  const lo = Math.min(first, certain[0] ?? first) - maxBar;
-  const hi = Math.max(last, certain.at(-1) ?? last) + maxBar;
-  const size = hi - lo + 1;
-
-  // What speaks for a bar line at each position.
-  const gain = new Float64Array(size);
-  for (let i = lo; i <= hi; i++) gain[i - lo] = GAIN.accent * (accents.get(i) ?? 0);
-  for (const d of input.downbeats) {
-    const i = at(input.tickAt(d));
-    if (i >= lo && i <= hi) gain[i - lo] += GAIN.downbeat;
-  }
-  for (const [i, g] of phraseEvidence(events, taps, bar, certain)) if (i >= lo && i <= hi) gain[i - lo] += GAIN.phrase * g;
-
-  // Between certain lines less than ONE_BAR apart there is nothing to fill in, nor inside a
-  // deleted stretch.
-  const closed = new Uint8Array(size);
-  const whole = new Map<number, number>(); // end -> start of such a stretch
-  const close = (a: number, b: number) => {
-    for (let i = a + 1; i < b; i++) closed[i - lo] = 1;
-    whole.set(b, a);
-  };
-  for (let k = 1; k < certain.length; k++) if (certain[k] - certain[k - 1] < ONE_BAR * bar) close(certain[k - 1], certain[k]);
-  for (const [a, b] of edges) if (b > a && certain.includes(a) && certain.includes(b)) close(a, b);
-
-  const lengthCost = (from: number, to: number) => {
-    const len = to - from;
-    if (len === bar) return 0;
-    // A short bar beside a deleted stretch is what was left of one.
-    if (len < bar && (edgeSet.has(from) || edgeSet.has(to))) return 0;
-    return COST.irregular + (COST.perBeat * Math.abs(len - bar)) / perBeat + (len % perBeat ? COST.halfBeat : 0) + (len % EIGHTH ? COST.sixteenth : 0);
-  };
-
-  const isCertain = new Set(certain);
-  const score = new Float64Array(size).fill(-Infinity);
-  // The line before each, as an index from lo; -1 for the first line.
-  const back = new Int32Array(size).fill(-1);
-  const startBy = Math.min(first, certain[0] ?? first);
-  const endFrom = Math.max(last, certain.at(-1) ?? last);
-  let lastCertain = -Infinity;
-  for (let i = lo; i <= hi; i++) {
-    const k = i - lo;
-    if (!closed[k] && (ok(i) || isCertain.has(i))) {
-      if (i <= startBy) score[k] = 0;
-      const only = whole.get(i);
-      if (only !== undefined) {
-        score[k] = score[only - lo];
-        back[k] = only - lo;
-      } else {
-        // Never past a certain line.
-        for (let p = Math.max(lo, i - maxBar, lastCertain); p <= i - 2 * EIGHTH; p++) {
-          const s = score[p - lo];
-          if (s === -Infinity) continue;
-          const v = s - lengthCost(p, i);
-          if (v > score[k]) {
-            score[k] = v;
-            back[k] = p - lo;
-          }
-        }
-        // Too little room for a bar before a certain line: join it to the bar before.
-        if (score[k] === -Infinity && isCertain.has(i) && lastCertain > -Infinity) {
-          score[k] = score[lastCertain - lo];
-          back[k] = lastCertain - lo;
-        }
-      }
-      score[k] += gain[k];
-    }
-    if (isCertain.has(i)) lastCertain = i;
-  }
-
-  let end = endFrom;
-  for (let i = endFrom; i <= hi; i++) {
-    // Ending bars beyond the music mustn't gain from being many: compare one line each.
-    if (score[i - lo] - gain[i - lo] > score[end - lo] - gain[end - lo]) end = i;
-  }
   const lines: number[] = [];
-  for (let k = end - lo; k !== -1; k = back[k]) lines.push((k + lo) * SIXTEENTH);
-  lines.reverse();
-  return { lines, tapped: new Set(taps.map((i) => i * SIXTEENTH)), bar: usual };
+  const odd = new Map<number, number>();
+  /** Bars from `from` up to the certain line `to`, or without one until the music ends. */
+  const fill = (from: number, to: number | undefined, ticks: number) => {
+    const bar = ticks / SIXTEENTH;
+    const own = [from];
+    const until = to ?? last;
+    // A line that would be inside a triplet moves, but not those after it.
+    for (let i = from + bar; i < until; i += bar) {
+      const line = nearestOk(i, ok);
+      if (line < until) own.push(line);
+    }
+    if (to !== undefined && own.length > 1 && to - own[own.length - 1] < beat / SIXTEENTH) own.pop();
+    own.push(to ?? nearestOk(from + Math.ceil((last - from) / bar) * bar, ok));
+    for (let k = 1; k < own.length; k++) if (own[k] - own[k - 1] !== bar) odd.set(own[k - 1] * SIXTEENTH, ticks);
+    lines.push(...own.slice(0, -1));
+    return own[own.length - 1];
+  };
+
+  const usual = input.bar / SIXTEENTH;
+  const opening = Math.floor(first / usual) * usual;
+  let end = opening < start ? fill(opening, certain[0], input.bar) : start;
+  certain.forEach((i, k) => {
+    const next = certain[k + 1];
+    end = next ?? i;
+    // A deleted stretch is one bar, which is then left out.
+    if (next !== undefined && deleted.get(i) === next) lines.push(i);
+    else if (next !== undefined || i < last) end = fill(i, next, lengths.at(i));
+  });
+  lines.push(end);
+
+  const seconds = (i: number) => input.timeAt(i * SIXTEENTH);
+  return {
+    lines: lines.map((i) => i * SIXTEENTH),
+    tapped: new Set(markers.map((i) => i * SIXTEENTH)),
+    odd,
+    bar: lengths.at(markers[markers.length - 1] ?? first),
+    taps: taps.map(seconds),
+    lengths: input.fixed ? (input.lengths ?? []) : lengths.list().map(([i, ticks]) => ({ at: seconds(i), ticks })),
+  };
 }
 
-function nearestOk(tick: number, ok: (i: number) => boolean): number {
-  const i = Math.round(tick / SIXTEENTH);
-  if (ok(i)) return i;
-  return Math.abs(tick / SIXTEENTH - (i - 1)) < Math.abs(tick / SIXTEENTH - (i + 1)) ? i - 1 : i + 1;
+/** The usual bar length (ticks) from some positions on. */
+class Lengths {
+  private changes: [number, number][];
+  private readonly usual: number;
+
+  constructor(usual: number, changes: [number, number][]) {
+    this.usual = usual;
+    this.changes = [...changes].sort((a, b) => a[0] - b[0]);
+  }
+
+  at(i: number): number {
+    return this.changes.filter(([from]) => from <= i).pop()?.[1] ?? this.usual;
+  }
+
+  /** Bars are `ticks` long from `from` until `to` (or the end), and from there as before. */
+  set(from: number, to: number | undefined, ticks: number): void {
+    const before = this.changes.filter(([i]) => i < from);
+    const after = to === undefined ? [] : [[to, this.at(to)] as [number, number], ...this.changes.filter(([i]) => i > to)];
+    this.changes = [...before, [from, ticks], ...after];
+  }
+
+  /** The changes, without any that change nothing. */
+  list(): [number, number][] {
+    return this.changes.filter(([, ticks], k) => ticks !== (k ? this.changes[k - 1][1] : this.usual));
+  }
+}
+
+/** The nearest position to `i` where a bar may start (a triplet is a beat long). */
+function nearestOk(i: number, ok: (i: number) => boolean): number {
+  for (let d = 0; d <= 4; d++) {
+    if (ok(i - d)) return i - d;
+    if (ok(i + d)) return i + d;
+  }
+  return i;
 }
 
 /** How strongly notes are struck at each position, from -1 (nothing) to 1, against the piece. */
@@ -290,88 +293,4 @@ function usualBar(tapped: number[], beat: number, fallback: number): number {
     }
   }
   return best;
-}
-
-// ---------------------------------------------------------------------------
-// Tapped phrases that come back
-
-/** Chords compared before and after a possible bar line. */
-const AFTER = 10;
-const BEFORE = 4;
-/** How alike two places must be (0-1) to count as the same phrase. */
-const ALIKE = 0.5;
-
-/** How alike two chords are: shared pitches, 0-1. */
-function alike(a: number[], b: number[]): number {
-  let both = 0;
-  for (const p of a) if (b.includes(p)) both++;
-  return (2 * both) / (a.length + b.length);
-}
-
-/** How alike the music is going on from chords a and b (dir 1) or leading up to them (-1),
- *  over n chords: an alignment that allows for notes missed or heard extra. 0-1. */
-function alikeAlong(events: BarEvent[], a: number, b: number, dir: 1 | -1, n: number): number {
-  const width = n + 2;
-  let prev = new Float64Array(width + 1);
-  for (let j = 1; j <= width; j++) prev[j] = -0.25 * j;
-  let best = 0;
-  for (let i = 1; i <= n; i++) {
-    const row = new Float64Array(width + 1);
-    row[0] = -0.25 * i;
-    const x = events[a + dir * i];
-    if (!x) break;
-    best = row[0];
-    for (let j = 1; j <= width; j++) {
-      const y = events[b + dir * j];
-      const s = y ? alike(x.pitches, y.pitches) : 0;
-      row[j] = Math.max(prev[j - 1] + (s > 0 ? s : -0.3), prev[j] - 0.25, row[j - 1] - 0.25);
-      if (row[j] > best) best = row[j];
-    }
-    prev = row;
-  }
-  return Math.max(0, best) / n;
-}
-
-/**
- * Where tapped phrases come back. Every chord outside the tapped bars is compared, with the
- * chords around it, to every chord inside them. If it is most like one on a tapped bar line,
- * that speaks for a bar line there; if it is more like one elsewhere in a bar, against.
- * Returns evidence from -1 to 1 by position.
- */
-function phraseEvidence(events: BarEvent[], taps: number[], bar: number, certain: number[]): Map<number, number> {
-  const out = new Map<number, number>();
-  if (!taps.length) return out;
-  // Chords within tapped bars, and whether each is on a bar line.
-  const onLine = new Set(taps);
-  const bars = certain.slice(1).flatMap((b, k): [number, number][] => {
-    const a = certain[k];
-    return onLine.has(a) && b - a < ONE_BAR * bar ? [[a * SIXTEENTH, b * SIXTEENTH]] : [];
-  });
-  const known: { e: number; line: boolean }[] = [];
-  const isKnown = new Uint8Array(events.length);
-  events.forEach((ev, e) => {
-    const line = onLine.has(ev.tick / SIXTEENTH);
-    if (!line && !bars.some(([a, b]) => ev.tick >= a && ev.tick < b)) return;
-    known.push({ e, line });
-    isKnown[e] = 1;
-  });
-  events.forEach((ev, e) => {
-    if (isKnown[e]) return;
-    let line = 0;
-    let other = 0;
-    for (const k of known) {
-      const here = alike(events[k.e].pitches, ev.pitches);
-      if (here < 0.4) continue;
-      const s = (2 * here + AFTER * alikeAlong(events, k.e, e, 1, AFTER) + BEFORE * alikeAlong(events, k.e, e, -1, BEFORE)) / (2 + AFTER + BEFORE);
-      if (k.line) line = Math.max(line, s);
-      else other = Math.max(other, s);
-    }
-    const s = Math.max(line, other);
-    if (s < ALIKE) return;
-    const i = Math.round(ev.tick / SIXTEENTH);
-    const v = (line >= other ? 1 : -AGAINST) * Math.min(1, (s - ALIKE) / 0.3 + 0.3) * Math.min(1, 0.3 + Math.abs(line - other) / 0.15);
-    const old = out.get(i);
-    if (old === undefined || Math.abs(v) > Math.abs(old)) out.set(i, v);
-  });
-  return out;
 }

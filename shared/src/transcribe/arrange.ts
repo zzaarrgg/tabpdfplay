@@ -14,7 +14,7 @@
 import type { Bar, Beat, Duration, Note } from '../model.ts';
 import type { Detection, DetectedNote } from './detection.ts';
 import { beatPosition, buildGrid, tempoMarks, timeAtBeat, type BeatGrid } from './grid.ts';
-import { placeBars, SIXTEENTH } from './bars.ts';
+import { placeBars, SIXTEENTH, type BarLength } from './bars.ts';
 import { fretChords, type Position } from './fretting.ts';
 import { findMetre } from './metre.ts';
 import { dropUnlikely } from './likely.ts';
@@ -41,13 +41,16 @@ export interface ArrangeOptions {
   trackerBeats?: boolean;
   maxFret?: number;
   /** First beats of bars tapped by the user: runs of times in seconds, each tapped in one
-   *  go. Bar lines go there, and in between and around as the taps suggest (bars.ts); the
-   *  notes keep their timing. Absent: bars follow the bar starts heard. */
+   *  go. Bar lines go there, and follow on regularly up to the next one (bars.ts); the notes
+   *  keep their timing. Absent: bars follow the bar starts heard. */
   barTaps?: number[][];
+  /** Earlier taps and the bar lengths they gave, as an Arrangement gave them. */
+  placedTaps?: number[];
+  barLengths?: BarLength[];
   /** Bar starts the user set exactly, with the cursor on a note, in seconds. */
   barStarts?: number[];
-  /** With `barTaps` or `barStarts`: stretches whose bars were deleted, in seconds. Bars end and start at
-   *  their edges, so nothing next to them is lost or comes back. */
+  /** Stretches whose bars were deleted, in seconds. After the first of the user's bar starts,
+   *  bars end and start at their edges, so nothing next to them is lost or comes back. */
   cuts?: [number, number][];
 }
 
@@ -82,6 +85,9 @@ export interface BarPlace {
   end: number;
   /** The user tapped this bar's first beat. */
   tapped: boolean;
+  /** The usual time signature here, if this bar was left another length between the user's
+   *  bar starts. */
+  usual?: [number, number];
 }
 
 export interface Arrangement {
@@ -94,6 +100,10 @@ export interface Arrangement {
   beatQuarters: number;
   /** Time in seconds where bar 0 starts in the recording. */
   startTime: number;
+  /** The taps as placed on the timeline, and the usual bar lengths they gave (see bars.ts):
+   *  to be given back as `placedTaps` and `barLengths`, so that they stay put. */
+  placedTaps: number[];
+  barLengths: BarLength[];
   /** Information for the user, e.g. notes left out. */
   warnings: string[];
 }
@@ -317,7 +327,7 @@ export function arrange(detection: Detection, opts: ArrangeOptions): Arrangement
     : opts.keepUnlikely
       ? notes
       : dropOvertones(repeats.notes);
-  const empty: Arrangement = { bars: [], timeSignature: [4, 4], autoTimeSignature: true, places: [], beatQuarters: 1, startTime: 0, warnings };
+  const empty: Arrangement = { bars: [], timeSignature: [4, 4], autoTimeSignature: true, places: [], beatQuarters: 1, startTime: 0, placedTaps: [], barLengths: [], warnings };
   if (!notes.length) return { ...empty, warnings: [...warnings, 'No notes were heard in this recording.'] };
 
   const from = notes[0].start;
@@ -370,18 +380,21 @@ export function arrange(detection: Detection, opts: ArrangeOptions): Arrangement
   // Bar lines, in ticks: every barTicks, or where the user's taps say.
   let lines = Array.from({ length: grid.barCount + 1 }, (_, j) => j * barTicks);
   let tapped = new Set<number>();
-  if (opts.barTaps?.some((run) => run.length) || opts.barStarts?.length) {
+  let odd = new Map<number, number>();
+  let placedTaps: number[] = [];
+  let barLengths: BarLength[] = [];
+  if (opts.barTaps?.some((run) => run.length) || opts.placedTaps?.length || opts.barStarts?.length) {
     const placed = placeBars({
       taps: opts.barTaps ?? [],
+      placedTaps: opts.placedTaps,
+      lengths: opts.barLengths,
       starts: opts.barStarts,
       cuts: opts.cuts,
       events: events.map((e) => ({
         tick: e.tick,
         time: e.start,
-        pitches: e.notes.map((x) => x.pitch),
         weight: e.notes.reduce((w, x) => w + x.velocity * (x.pitch < 52 ? 1.5 : 1), 0),
       })),
-      downbeats: detection.downbeats,
       from: events[0].tick,
       to: Math.max(events[events.length - 1].endTick, events[events.length - 1].tick + BEAT),
       beat: BEAT,
@@ -393,6 +406,9 @@ export function arrange(detection: Detection, opts: ArrangeOptions): Arrangement
     });
     lines = placed.lines;
     tapped = placed.tapped;
+    odd = placed.odd;
+    placedTaps = placed.taps;
+    barLengths = placed.lengths;
     timeSignature = barSignature(placed.bar, compound);
   }
   const barCount = lines.length - 1;
@@ -466,7 +482,8 @@ export function arrange(detection: Detection, opts: ArrangeOptions): Arrangement
     // Points on the beats found, so playing the recording follows them.
     const every = [BEAT, EIGHTH, SIXTEENTH].find((e) => start % e === 0 && end % e === 0)!;
     const times = Array.from({ length: (end - start) / every + 1 }, (_, k) => timeAt(start + k * every));
-    return { times, start, end, tapped: tapped.has(start) };
+    const usual = odd.get(start);
+    return { times, start, end, tapped: tapped.has(start), ...(usual && { usual: barSignature(usual, compound) }) };
   });
   kept[0].tempo ??= bars.slice(0, firstBar + 1).reverse().find((b) => b.tempo)?.tempo ?? null;
 
@@ -477,6 +494,8 @@ export function arrange(detection: Detection, opts: ArrangeOptions): Arrangement
     places,
     beatQuarters,
     startTime: places[0].times[0],
+    placedTaps,
+    barLengths,
     warnings,
   };
 }

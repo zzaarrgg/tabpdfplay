@@ -534,33 +534,36 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
   and beats are extended at the heard spacing to cover all the notes. Positions are
   interpolated between heard beats, so rubato doesn't distort the notation. Chosen
   automatically, bars have 2–4 beats (longer ones come from unreliable bar starts).
-- **Bars from taps (`bars.ts`).** The user taps the first beat of bars they're sure of;
-  `barTaps` keeps the runs of taps in seconds. Notes are snapped to the timeline of ticks
-  before bar lines are placed, so moving the lines can't move a note. Lines go on sixteenth
-  notes, never inside a triplet, and bars can be any length: against the user's tab, bars of
-  the Forcione recording last about 8–13 eighths of the beat found, so whole beats only would
-  miss the taps.
+- **Bars from the user's markers (`bars.ts`).** The user taps the first beat of bars, or sets
+  one exactly while paused. Notes are snapped to the timeline of ticks before bar lines are
+  placed, so moving the lines can't move a note. Lines go on sixteenth notes, never inside a
+  triplet, and bars can be any length.
+  - **A marker changes only the bar it is in and those after it, up to the next marker** (asked
+    for, to work through a piece from left to right). Bars before the first marker are those
+    written without any; from each marker, bars of the usual length run to the next one.
+  - The bar left over before a marker keeps its true time signature, so playback and exports
+    stay right, and is flagged in red (`BarPlace.usual`, `BarMark.problem`). So is any bar that
+    differs because a line can't go inside a triplet.
+  - A leftover shorter than a beat is joined to the bar before: the marker moves that bar line.
+    Never past another marker.
   - Each run of 4 or more taps is first shifted as a whole (−150 to +300 ms) onto note starts,
     for reaction time and sound delay. Then a small Viterbi search picks the eighths meant.
+    That depends on the whole run, so it is done once: `barTaps` holds only taps not yet
+    drawn, and the next change moves them to `placedTaps` (`settleTaps`), where they stay.
   - Bar starts set while paused (`barStarts`) are exact: the note nearest the cursor, on any
     sixteenth. At first they were treated as taps, so they moved to an eighth: of 288 notes of
     the Forcione recording, none of the 125 on other sixteenths could start a bar. Inside a
-    triplet (12 of them) no time signature fits, so the app says so and does nothing.
-  - The usual bar length is the one that best explains the gaps between taps, allowing for
-    missed taps; a time signature asked for wins.
-  - The rest is a dynamic-programming search over sixteenths: the usual length is free, others
-    cost more the further off they are. Lines gain most where the chords around them are like
-    those around a tapped line (an alignment that allows missed and extra notes), and a
-    little on accents and bar starts heard. Places like the middle of a tapped bar lose, at
-    0.4 of that weight (at full weight, 52% of repeats were found instead of 68%).
-  - Edges of deleted stretches are fixed bar lines, so nothing beside them is lost.
-  - Measured on simulated performances of the user's two tabs of the piece (rubato, missed
-    and false notes, beats dropped), tapping a fifth of the bars. 12/8 throughout: 98–100% of
-    the untapped bars right (from 29–31%), but 42–55% with very free timing. The tab whose
-    metre changes: 54–93% of bars repeating a tapped one (from 17–28%; about 16–31% without
-    phrase matching), 20–54% of all untapped bars, as most of them never repeat. Weights
-    were chosen on other simulated performances of the same two tabs. Not confirmed on the
-    real recording: there are no reliable bar starts for it to compare with.
+    triplet (12 of them) no time signature fits, so the app says so and does nothing. One
+    replaces a tap within a quarter of a bar; further off, both stay.
+  - With Time on Auto, a run of 3 or more taps sets the bar length from there to the next
+    marker already given (`barLengths`): the one that best explains its gaps, allowing for
+    missed taps. A time signature asked for wins.
+  - Edges of deleted stretches after the first marker are fixed bar lines, so nothing beside
+    them is lost. Before it they aren't, as no bar there may change.
+  - **Removed (2026-12-13):** placing the other bar lines by a search for where tapped phrases
+    come back. On simulated performances it got 54–93% of repeated bars right where the metre
+    changes, but one marker could move bars anywhere, with odd lengths in places the user
+    hadn't reached. It is in the history before this change.
   - Taps made while playing are applied on pausing: working out the bars takes about
     half a second, and redrawing moves the music on the page and restarts the synth.
   - Rejected: re-tracking the beat from the taps, which would give more regular bars but

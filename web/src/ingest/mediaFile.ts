@@ -9,7 +9,7 @@
  * a project rebuilds exactly the same bars without the server.
  */
 import * as alphaTab from '@coderline/alphatab';
-import { arrange, type Bar, type BarPlace, type Beat, type Detection, type Detector, type TranscribeResponse } from '@tabpdfplay/shared';
+import { arrange, type Bar, type BarLength, type BarPlace, type Beat, type Detection, type Detector, type TranscribeResponse } from '@tabpdfplay/shared';
 import { carryTimes, type Score, type ScoreBar } from '../model/score';
 import { toAlphaTab } from '../playback/toAlphaTab';
 import type { Tuning } from '../model/tuning';
@@ -41,14 +41,19 @@ export interface SavedTranscription {
   /** A new page starts with the bar playing at each of these times. */
   pageBreaks?: number[];
   /** First beats of bars, tapped by the user (shared bars.ts): runs of times in seconds,
-   *  each tapped in one go. */
+   *  each tapped in one go. Once drawn they are moved to `placedTaps` (settleTaps), as
+   *  where they go depends on the whole run. */
   barTaps?: number[][];
+  /** Earlier taps, where they were placed, in seconds. */
+  placedTaps?: number[];
+  /** Usual bar lengths those taps gave: `ticks` long from the bar start at `at` on. */
+  barLengths?: BarLength[];
   /** Bar starts set exactly, in seconds: while paused, with the cursor on a note. */
   barStarts?: number[];
 }
 
 /** The bar starts given by the user. */
-export type BarHints = Pick<SavedTranscription, 'barTaps' | 'barStarts'>;
+export type BarHints = Pick<SavedTranscription, 'barTaps' | 'placedTaps' | 'barLengths' | 'barStarts'>;
 
 /** Where the beats of a recording's bars fall in it (from arrange()), for playing the
  *  recording in step with the tab. `bars[j]` holds bar j's beat times (or other evenly
@@ -60,6 +65,8 @@ export interface RecordingTiming {
   ticks: [number, number][];
   /** Ticks per beat. */
   beat: number;
+  /** Every tap as placed, and the usual bar lengths taken from them. */
+  placed: Required<Pick<BarHints, 'placedTaps' | 'barLengths'>>;
 }
 
 /** Section title and page break for each bar of a recording, and whether its start was tapped. */
@@ -67,15 +74,25 @@ export interface BarMark {
   section?: string;
   pageBreak?: boolean;
   tapped?: boolean;
+  /** Why this bar needs checking: it was left another length between the user's bar starts. */
+  problem?: string;
 }
 
-/** Taps this close to a newer one are replaced by it, as a share of the bar there. */
-const TAP_REACH = 0.45;
+/** Taps this close to the ends of a newer run are replaced by it, as a share of the bar there. */
+const RUN_REACH = 0.45;
+/** And this close to a bar start set exactly. Less, as a bar start further from a tap is
+ *  meant as another one, and the bars after the tap must stay as they are. */
+const START_REACH = 0.25;
 
-/** How far (seconds) a bar start given at `t` replaces taps around it. */
-function reach(t: number, bars: number[][]): number {
+/** A share of the bar (seconds) at `t`. */
+function reach(t: number, bars: number[][], share: number): number {
   const b = bars[barAtTime(bars, t) ?? bars.length - 1];
-  return b ? TAP_REACH * (b[b.length - 1] - b[0]) : 0;
+  return b ? share * (b[b.length - 1] - b[0]) : 0;
+}
+
+/** Bar starts with the taps where they were drawn, so that changing some can't move others. */
+export function settleTaps(hints: BarHints, placed: RecordingTiming['placed']): BarHints {
+  return hints.barTaps?.length ? { barStarts: hints.barStarts, ...placed } : hints;
 }
 
 /** Runs of taps without those from `from` to `to`. Runs are split there, so that the taps
@@ -91,9 +108,11 @@ function without(runs: number[][] | undefined, from: number, to: number): number
 export function addTaps(hints: BarHints, run: number[], bars: number[][]): BarHints {
   if (!run.length) return hints;
   const taps = [...run].sort((a, b) => a - b);
-  const from = taps[0] - reach(taps[0], bars);
-  const to = taps[taps.length - 1] + reach(taps[taps.length - 1], bars);
+  const from = taps[0] - reach(taps[0], bars, RUN_REACH);
+  const to = taps[taps.length - 1] + reach(taps[taps.length - 1], bars, RUN_REACH);
   return {
+    ...hints,
+    ...(hints.placedTaps && { placedTaps: hints.placedTaps.filter((t) => t < from || t > to) }),
     barTaps: [...without(hints.barTaps, from, to), taps].sort((a, b) => a[0] - b[0]),
     barStarts: (hints.barStarts ?? []).filter((t) => t < from || t > to),
   };
@@ -104,8 +123,10 @@ const SAME = 0.01;
 
 /** Start a bar exactly at `time`, instead of at any tap near it. Others set exactly stay. */
 export function addBarStart(hints: BarHints, time: number, bars: number[][]): BarHints {
-  const r = reach(time, bars);
+  const r = reach(time, bars, START_REACH);
   return {
+    ...hints,
+    ...(hints.placedTaps && { placedTaps: hints.placedTaps.filter((t) => Math.abs(t - time) > r) }),
     barTaps: without(hints.barTaps, time - r, time + r),
     barStarts: [...(hints.barStarts ?? []).filter((t) => Math.abs(t - time) > SAME), time].sort((a, b) => a - b),
   };
@@ -113,12 +134,14 @@ export function addBarStart(hints: BarHints, time: number, bars: number[][]): Ba
 
 /** The bar starts without the one (tapped or set) that put a bar line at `time`. */
 export function removeBarStart(hints: BarHints, time: number, bars: number[][]): BarHints {
-  const { barTaps = [], barStarts = [] } = hints;
-  if (barStarts.some((t) => Math.abs(t - time) <= SAME)) return { barTaps, barStarts: barStarts.filter((t) => Math.abs(t - time) > SAME) };
+  const { barTaps = [], placedTaps = [], barStarts = [] } = hints;
+  const apart = (t: number) => Math.abs(t - time) > SAME;
+  if (!barStarts.every(apart)) return { ...hints, barTaps, barStarts: barStarts.filter(apart) };
+  if (!placedTaps.every(apart)) return { ...hints, placedTaps: placedTaps.filter(apart) };
   const all = barTaps.flat();
   if (!all.length) return hints;
   const nearest = all.reduce((a, b) => (Math.abs(b - time) < Math.abs(a - time) ? b : a));
-  return Math.abs(nearest - time) > reach(time, bars) ? hints : { barTaps: without(barTaps, nearest, nearest), barStarts };
+  return Math.abs(nearest - time) > reach(time, bars, RUN_REACH) ? hints : { ...hints, barTaps: without(barTaps, nearest, nearest), barStarts };
 }
 
 /** The moment that stands for a bar: the middle of its first beat. */
@@ -186,6 +209,8 @@ export function transcriptionToScore(
     timeSignature: t.timeSignature,
     keepUnlikely: t.keepAllNotes,
     barTaps: t.barTaps,
+    placedTaps: t.placedTaps,
+    barLengths: t.barLengths,
     barStarts: t.barStarts,
     cuts: t.cuts,
   });
@@ -224,8 +249,12 @@ export function transcriptionToScore(
     bars: kept.map((k) => k.place.times),
     ticks: kept.map((k) => [k.place.start, k.place.end]),
     beat: 24 * arranged.beatQuarters,
+    placed: { placedTaps: arranged.placedTaps, barLengths: arranged.barLengths },
   };
-  const marks: BarMark[] = kept.map((k) => (k.place.tapped ? { tapped: true } : {}));
+  const marks: BarMark[] = kept.map(({ place, timeSignature: is }) => ({
+    ...(place.tapped && { tapped: true }),
+    ...(place.usual && { problem: `this bar is ${is.join('/')} where the bars are ${place.usual.join('/')}; check where it and the next bar start` }),
+  }));
   for (const s of t.sections ?? []) {
     const i = barAtTime(timing.bars, s.at);
     if (i !== null && s.title.trim()) marks[i].section = s.title.trim();

@@ -59,15 +59,17 @@ describe('bars from taps', () => {
     expect(after.timeSignature).toEqual([4, 4]);
   });
 
-  it('takes the bar length from the taps, for the bars before and after them too', () => {
+  it('takes the bar length from the taps, for the bars after them', () => {
     const d = eighths(scale(72));
     const r = arrange(d, { tuning: TUNING, barTaps: [[24, 30, 36, 42].map(t)] });
     expect(r.timeSignature).toEqual([3, 4]);
-    expect(new Set(lengths(r))).toEqual(new Set([6]));
+    expect(lengths(r)).toEqual([8, 8, 8, ...Array(8).fill(6)]);
+    expect(r.places.some((p) => p.usual)).toBe(false);
     // Unless a time signature was asked for: then only the tapped bars differ.
     const asked = arrange(d, { tuning: TUNING, timeSignature: [4, 4], barTaps: [[24, 30, 36, 42].map(t)] });
     expect(asked.timeSignature).toEqual([4, 4]);
-    expect(lengths(asked).filter((l) => l === 6)).toHaveLength(3);
+    expect(lengths(asked).slice(0, 9)).toEqual([8, 8, 8, 6, 6, 6, 8, 8, 8]);
+    expect(asked.places.slice(0, 7).map((p) => p.usual)).toEqual([undefined, undefined, undefined, [4, 4], [4, 4], [4, 4], undefined]);
     whole(asked.bars);
   });
 
@@ -86,17 +88,61 @@ describe('bars from taps', () => {
     const off = [0.02, -0.03, 0.01, 0.03, -0.02, 0];
     const r = arrange(d, { tuning: TUNING, barTaps: [[4, 12, 20, 36, 44, 52].map((i, k) => t(i) + 0.09 + off[k])] });
     for (const i of [4, 12, 20, 28, 36, 44, 52]) expect(starts(r).some((s) => Math.abs(s - t(i)) < 1e-6)).toBe(true);
-    expect(new Set(lengths(r))).toEqual(new Set([8]));
+    // The bar the first tap is in ends there.
+    expect(lengths(r)).toEqual([4, ...Array(11).fill(8), 8].slice(0, r.places.length));
+    expect(r.places.map((p) => !!p.usual).lastIndexOf(true)).toBe(0);
   });
 
-  it('finds a tapped phrase where it comes back after an odd bar', () => {
-    const phrase = scale(32);
-    const other = Array.from({ length: 21 }, (_, i) => 72 - ((i * 5) % 11));
-    const d = eighths([...phrase, ...other, ...phrase, ...other.slice(0, 11)]);
-    const r = arrange(d, { tuning: TUNING, barTaps: [[0, 8, 16, 24, 32].map(t)] });
-    // 53 eighths on: not a whole number of bars, nor of beats.
-    for (const i of [53, 61, 69, 77]) expect(starts(r).some((s) => Math.abs(s - t(i)) < 1e-6)).toBe(true);
-    whole(r.bars);
+  it('changes only the bar a marker is in and those after it, up to the next marker', () => {
+    const d = eighths(scale(96));
+    const opts = { tuning: TUNING, timeSignature: [4, 4] as [number, number] };
+    const lines = (a: Arrangement) => a.places.map((p) => p.start / 12);
+    const one = arrange(d, { ...opts, barStarts: [t(43)] });
+    expect(lines(one)).toEqual([0, 8, 16, 24, 32, 40, 43, 51, 59, 67, 75, 83, 91]);
+    expect(one.places.flatMap((p) => (p.usual ? [p.start / 12] : []))).toEqual([40]);
+    // One before it: the bars from 43 on stay.
+    const two = arrange(d, { ...opts, barStarts: [t(21), t(43)] });
+    expect(lines(two)).toEqual([0, 8, 16, 21, 29, 37, 43, 51, 59, 67, 75, 83, 91]);
+    expect(two.places.flatMap((p) => (p.usual ? [p.start / 12] : []))).toEqual([16, 37]);
+    expect(two.places[2].usual).toEqual([4, 4]);
+    whole(two.bars);
+  });
+
+  it('moves a bar line to a marker less than a beat after it, rather than leave a sliver', () => {
+    const d = eighths(scale(48));
+    const r = arrange(d, { tuning: TUNING, timeSignature: [4, 4], barStarts: [t(17)] });
+    expect(r.places.map((p) => p.start / 12)).toEqual([0, 8, 17, 25, 33, 41]);
+    expect(r.places.map((p) => !!p.usual)).toEqual([false, true, false, false, false, false]);
+    // But never the user's own.
+    const own = arrange(d, { tuning: TUNING, timeSignature: [4, 4], barStarts: [t(16), t(17)] });
+    expect(own.places.map((p) => p.start / 12)).toEqual([0, 8, 16, 17, 25, 33, 41]);
+  });
+
+  it('leaves bars outside a marker\'s reach alone, wherever it goes', () => {
+    let seed = 11;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let k = 0; k < 60; k++) {
+      const d = eighths(scale(120).map((p) => (rnd() < 0.2 ? 0 : p)));
+      const ts = ([undefined, [3, 4], [12, 8]] as const)[k % 3] as [number, number] | undefined;
+      const opts = { tuning: TUNING, timeSignature: ts, cuts: k % 4 ? undefined : ([[t(50), t(61)]] as [number, number][]) };
+      const barStarts = Array.from({ length: k % 5 }, () => t(Math.floor(rnd() * 120)));
+      const before = arrange(d, { ...opts, barTaps: k % 2 ? [[70, 76, 82, 88].map((i) => t(i) + rnd() * 0.08)] : undefined, barStarts });
+      const set = { placedTaps: before.placedTaps, barLengths: before.barLengths };
+      const at = t(Math.floor(rnd() * 120));
+      const run = k % 2 === 0 && k % 3 === 0;
+      const mine = run ? [0, 6, 12, 18].map((i) => at + (i * BEAT) / 2) : [at];
+      const after = arrange(d, { ...opts, ...set, barStarts: run ? barStarts : [...barStarts, at], barTaps: run ? [mine] : undefined });
+      const old = before.places;
+      const marked = after.places.filter((p) => p.tapped && !old.some((o) => o.start === p.start && o.tapped));
+      if (!marked.length) continue;
+      const into = old.findLastIndex((p) => p.start <= marked[0].start);
+      const next = old.find((p) => p.tapped && p.start > marked[marked.length - 1].start)?.start ?? Infinity;
+      const starts = after.places.map((p) => p.start);
+      // Lines before the bar it is in stay, and so does everything from the next marker on.
+      expect(starts.filter((s) => s < old[into].start)).toEqual(old.slice(0, into).map((p) => p.start));
+      expect(starts.filter((s) => s >= next)).toEqual(old.map((p) => p.start).filter((s) => s >= next));
+      whole(after.bars);
+    }
   });
 
   it('starts a bar exactly where one was set, on sixteenths too, and fills in from there', () => {

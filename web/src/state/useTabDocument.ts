@@ -36,6 +36,7 @@ import {
   removeBarStart,
   transcribeFile,
   transcriptionToScore,
+  settleTaps,
   type BarHints,
   type BarMark,
   type RecordingTiming,
@@ -937,10 +938,16 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
   const tapHistory = useRef(new Map<File, BarHints[]>());
 
   const putHints = useCallback(
-    (file: File, { barTaps, barStarts }: BarHints) =>
+    (file: File, { barTaps, placedTaps, barLengths, barStarts }: BarHints) =>
       changeSource(file, (s) => ({
         ...s,
-        transcription: { ...s.transcription!, barTaps: barTaps?.length ? barTaps : undefined, barStarts: barStarts?.length ? barStarts : undefined },
+        transcription: {
+          ...s.transcription!,
+          barTaps: barTaps?.length ? barTaps : undefined,
+          placedTaps: placedTaps?.length ? placedTaps : undefined,
+          barLengths: barLengths?.length ? barLengths : undefined,
+          barStarts: barStarts?.length ? barStarts : undefined,
+        },
       })),
     [changeSource],
   );
@@ -950,10 +957,10 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
     (file: File, fn: (hints: BarHints, bars: number[][]) => BarHints) => {
       const src = ref.current.sources.find((s) => s.file === file);
       if (!src?.transcription || !src.timing) return;
-      const { barTaps, barStarts } = src.transcription;
-      const old: BarHints = { barTaps, barStarts };
+      const { barTaps, placedTaps, barLengths, barStarts } = src.transcription;
+      const old = settleTaps({ barTaps, placedTaps, barLengths, barStarts }, src.timing.placed);
       const next = fn(old, src.timing.bars);
-      const text = (h: BarHints) => JSON.stringify([h.barTaps ?? [], h.barStarts ?? []]);
+      const text = (h: BarHints) => JSON.stringify([h.barTaps ?? [], h.placedTaps ?? [], h.barStarts ?? []]);
       if (text(next) === text(old)) return;
       tapHistory.current.set(file, [...(tapHistory.current.get(file) ?? []), old]);
       putHints(file, next);
@@ -962,7 +969,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
   );
 
   /** Put bar lines where the user tapped (runs of seconds into the recording, each tapped in
-   *  one go), and work out the rest of the recording's bars from all bar starts given so far. */
+   *  one go); the bars after them follow on, up to the next bar start given before. */
   const tapBars = useCallback(
     (file: File, runs: number[][]) => changeHints(file, (hints, bars) => runs.reduce((h, run) => addTaps(h, run, bars), hints)),
     [changeHints],
@@ -1078,7 +1085,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
       if (first === undefined) continue;
       src.marks.forEach((m, j) => {
         const b = assembled.bars[first + j];
-        if (b && (m.section || m.pageBreak || m.tapped)) assembled.bars[first + j] = { ...b, ...m };
+        if (b && (m.section || m.pageBreak || m.tapped || m.problem)) assembled.bars[first + j] = { ...b, ...m, problem: b.problem ?? m.problem ?? null };
       });
     }
     // Bars the reader was unsure of, until the user accepts them, edits them or has Claude check them.
