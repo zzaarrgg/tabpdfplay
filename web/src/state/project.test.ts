@@ -20,7 +20,7 @@ describe('project files', () => {
       files: [new File([a], 'page1.png', { type: 'image/png' }), new File([b], 'page2.pdf', { type: 'application/pdf' })],
       tracks: [undefined, 3],
       results: [result, null, result],
-      barChanges: [undefined, { deleted: [4, 5], sections: { 0: 'Intro', 7: '' }, pageBreaks: [6] }],
+      barChanges: [undefined, { deleted: [4, 5], sections: { 0: 'Intro', 7: '' }, pageBreaks: [6], lineBreaks: [3] }],
       edits: { '1:7': edited.bars[0] },
       tuning: [64, 59, 55, 50, 45, 38],
       bpm: 90,
@@ -34,7 +34,7 @@ describe('project files', () => {
     expect(back.results).toEqual([result, null, result]);
     expect(back.edits).toEqual({ '1:7': edited.bars[0] });
     expect(back.lineEdits).toBeUndefined();
-    expect(back.barChanges).toEqual([undefined, { deleted: [4, 5], sections: { 0: 'Intro', 7: '' }, pageBreaks: [6] }]);
+    expect(back.barChanges).toEqual([undefined, { deleted: [4, 5], sections: { 0: 'Intro', 7: '' }, pageBreaks: [6], lineBreaks: [3] }]);
     expect(back).toMatchObject({ tuning: [64, 59, 55, 50, 45, 38], bpm: 90, program: 29 });
   });
 

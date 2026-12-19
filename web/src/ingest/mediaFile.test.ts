@@ -187,14 +187,14 @@ describe('audio and video sources', () => {
       const t = threeBars();
       const { timing } = transcriptionToScore(t, 'x');
       const marked = transcriptionToScore(
-        { ...t, sections: [{ at: barAnchor(timing.bars[0]), title: 'Intro' }, { at: barAnchor(timing.bars[2]), title: 'B' }], pageBreaks: [barAnchor(timing.bars[2])] },
+        { ...t, sections: [{ at: barAnchor(timing.bars[0]), title: 'Intro' }, { at: barAnchor(timing.bars[2]), title: 'B' }], pageBreaks: [barAnchor(timing.bars[2])], lineBreaks: [barAnchor(timing.bars[1])] },
         'x',
       );
-      expect(marked.marks).toEqual([{ section: 'Intro' }, {}, { section: 'B', pageBreak: true }]);
+      expect(marked.marks).toEqual([{ section: 'Intro' }, { lineBreak: true }, { section: 'B', pageBreak: true }]);
       const mbs = marked.score.masterBars;
       expect(mbs[0].section?.text).toBe('Intro');
       expect(mbs[2].section?.text).toBe('B');
-      expect([...(marked.score.tracks[0].lineBreaks ?? [])]).toEqual([2]);
+      expect([...(marked.score.tracks[0].lineBreaks ?? [])]).toEqual([1, 2]);
       // Titles on a deleted bar move to the bar after it.
       const cut = transcriptionToScore({ ...t, cuts: [[timing.bars[1][0], timing.bars[1][4]]], sections: [{ at: barAnchor(timing.bars[1]), title: 'A' }] }, 'x');
       expect(cut.marks).toEqual([{}, { section: 'A' }]);

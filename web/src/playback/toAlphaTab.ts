@@ -57,7 +57,7 @@ export interface NoteShading {
 export const noteShading: NoteShading = { loudness: false, confidence: false };
 
 /** Loudness and chance of the notes made from ours, by alphaTab note. */
-type Heard = Pick<OurNote, 'velocity' | 'level' | 'chance'>;
+type Heard = Pick<OurNote, 'velocity' | 'level' | 'chance' | 'playVelocity'>;
 const heard = new WeakMap<alphaTab.model.Note, Heard>();
 
 /** What was heard of an alphaTab note made by toAlphaTab. */
@@ -80,13 +80,34 @@ export function loudnessScale(values: number[], least: number): ((v: number) => 
   return (v) => Math.min(1, Math.max(0, (v - lo) / (hi - lo)));
 }
 
-/** Least spread of detector velocities (0-1) and of levels (dB) that says anything. */
+/** Least spread of detector velocities (0-1), of levels (dB) and of MIDI velocities that
+ *  says anything. */
 const LEAST_VELOCITY = 0.02;
 const LEAST_LEVEL = 1;
+const LEAST_PLAYED = 2;
+
+/**
+ * The MIDI velocity each struck note of some bars (one file's) is played at with "Playback
+ * with velocity", from how it was heard; or the one the user set. Notes heard nothing of
+ * (images, score files) have none.
+ */
+export function notesVelocities(bars: (OurBar | null)[], tuning: number[], program: number): Map<OurNote, number> {
+  const notes = bars.flatMap((b) => b?.beats.flatMap((beat) => beat.notes.filter((n) => !n.tie && !n.dead)) ?? []);
+  const of = playVelocities(
+    notes.map((n) => ({ heard: n, pitch: tuning[n.string - 1] + n.fret })),
+    program,
+  );
+  const out = new Map<OurNote, number>();
+  for (const n of notes) {
+    const v = n.playVelocity ?? of({ heard: n, pitch: tuning[n.string - 1] + n.fret });
+    if (v !== undefined) out.set(n, v);
+  }
+  return out;
+}
 
 /** Loudness 0-1 against the piece, from the levels measured if there are any, else from
  *  the detector's velocities; undefined for notes it can't say. */
-function loudnessOf(heard: Heard[]): (h: Heard) => number | undefined {
+export function loudnessOf(heard: Heard[]): (h: Heard) => number | undefined {
   const byLevel = loudnessScale(heard.flatMap((h) => h.level ?? []), LEAST_LEVEL);
   if (byLevel) return (h) => (h.level === undefined ? undefined : byLevel(h.level));
   const byVelocity = loudnessScale(heard.flatMap((h) => h.velocity ?? []), LEAST_VELOCITY);
@@ -225,7 +246,7 @@ export function toAlphaTab(score: OurScore, opts: BuildOptions = {}): alphaTab.m
       mb.section.text = sb.section;
     }
     // A new page starts on a new line.
-    if (sb.pageBreak && i > 0) track.addLineBreaks(i);
+    if ((sb.pageBreak || sb.lineBreak) && i > 0) track.addLineBreaks(i);
     at.addMasterBar(mb);
 
     const bar = new model.Bar();
@@ -238,8 +259,9 @@ export function toAlphaTab(score: OurScore, opts: BuildOptions = {}): alphaTab.m
   });
 
   at.finish(settings);
-  // After finish, which places the beats.
-  if (opts.velocity || opts.shade?.loudness || opts.shade?.confidence) applyHeard(at, opts);
+  // After finish, which places the beats (and copies each beat's dynamics to its notes).
+  const set = score.bars.some((sb) => sb.bar?.beats.some((b) => b.notes.some((n) => n.playVelocity !== undefined)));
+  if (set || opts.velocity || opts.shade?.loudness || opts.shade?.confidence) applyHeard(at, opts);
   return at;
 }
 
@@ -250,17 +272,24 @@ function applyHeard(at: alphaTab.model.Score, opts: BuildOptions): void {
   const heard = notes.map((note) => ({ note, heard: heardOf(note), pitch: note.realValue }));
   const loudness = loudnessOf(heard.map((h) => h.heard));
   const velocityOf = playVelocities(heard.filter((h) => !h.note.isTieDestination), opts.program ?? DEFAULT_PROGRAM);
+  // Velocities the user set are played whether or not the others are, and shaded against
+  // the velocities the rest would be played at.
+  const set = heard.filter((h) => h.heard.playVelocity !== undefined);
+  const bySet = set.length ? loudnessScale(heard.flatMap((h) => h.heard.playVelocity ?? velocityOf(h) ?? []), LEAST_PLAYED) : null;
   const play = new Map<string, number>();
-  if (opts.velocity) velocities.set(at, play);
+  if (opts.velocity || set.length) velocities.set(at, play);
   for (const h of heard) {
     const { note } = h;
+    const own = h.heard.playVelocity;
     // A tied note isn't struck again. Two notes struck at once on one pitch: the louder.
-    const v = opts.velocity && !note.isTieDestination ? velocityOf(h) : undefined;
+    const v = note.isTieDestination ? undefined : (own ?? (opts.velocity ? velocityOf(h) : undefined));
     if (v !== undefined) {
       const key = struck(note.beat.absolutePlaybackStart, note.realValue);
       play.set(key, Math.max(play.get(key) ?? 0, v));
     }
-    const loud = loudness(h.heard);
+    // Playing one beat (or note) goes by alphaTab's dynamics, steps of 16 from 15.
+    if (own !== undefined) note.dynamics = Math.min(7, Math.max(0, Math.round((own - 15) / 16))) as alphaTab.model.DynamicValue;
+    const loud = own !== undefined ? (bySet?.(own) ?? 1) : loudness(h.heard);
     const shown = { loud: opts.shade?.loudness ? loud : undefined, chance: opts.shade?.confidence ? h.heard.chance : undefined };
     if (shown.loud === undefined && shown.chance === undefined) continue;
     const [r, g, b] = shadeOf(shown.loud, shown.chance);
@@ -317,6 +346,7 @@ function toNote(n: OurNote, tie: boolean, letRing: boolean, palmMute: boolean): 
     ...(n.velocity !== undefined && { velocity: n.velocity }),
     ...(n.level !== undefined && { level: n.level }),
     ...(n.chance !== undefined && { chance: n.chance }),
+    ...(n.playVelocity !== undefined && { playVelocity: n.playVelocity }),
   };
   if (Object.keys(known).length) heard.set(note, known);
 

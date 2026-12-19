@@ -25,8 +25,11 @@ guitar. Design decisions, measurements and known limits are in [design.md](desig
 - **Plays** with General MIDI guitar sounds, start/back/play-pause/forward/end controls,
   BPM control, and a cursor on the tab. Click any bar to play from there.
 - **Custom tunings**, from presets or set string by string.
-- **Note editor** for correcting what was read. Bars whose notes don't add up to the time
-  signature are outlined in red.
+- **Editing on the tab**: double-click a note and type the fret, move it to another string
+  or a 16th earlier or later from the keyboard, step through doubtful notes and bars with
+  **N**, compare with the recording with **R**, drag bar lines, right-click a bar for more,
+  and undo anything. Bars whose notes don't add up to the time signature are outlined in red;
+  bars read with low confidence in amber, to have Claude check or to accept.
 - **Exports** a range of bars as a titled PNG image or PDF, Guitar Pro (`.gp`), MusicXML
   (tab, or sheet music with notation above the tab) or MIDI.
 - **Saves projects** to reopen later without reading the notes again.
@@ -156,11 +159,12 @@ Both start the server (port 8787) and the web app. Stop them with Ctrl+C.
     line moves to your marker instead, making the bar before it longer.
   - Taps made while playing needn't be exact: they go to the nearest eighth note. Tapping a
     passage again replaces the taps there. Lowering the BPM makes fast passages easier.
-  - While paused, **B** starts a bar exactly on the note under the cursor (click a note
-    first), or takes that bar start away again if it was yours. Use it where a tap went to
+  - While paused, **B** starts a bar exactly on the note under the cursor (click or
+    double-click a note first), or takes that bar start away again if it was yours. Use it where a tap went to
     the wrong note. The one place a bar can't start is inside a triplet. Green marks under the tab show the bars you tapped.
-  - **Undo taps** goes back a step; **Clear taps** goes back to the bars as transcribed. Taps
-    are saved in the project, and kept when you change Time.
+  - **Undo taps** (or ⌘Z / Ctrl+Z) goes back a step; **Clear taps** goes back to the bars as
+    transcribed. Taps are saved in the project, and kept when you change Time. You can also
+    drag a bar line onto a note, or right-click a note and choose **Insert bar line**.
   - Bars can come out with odd lengths, such as 7/8, where the beat found doesn't follow the
     playing closely, as the notes' timing isn't changed to fit.
 - **Notes probably not played** are left out: quiet notes heard alongside louder ones
@@ -242,7 +246,7 @@ Both start the server (port 8787) and the web app. Stop them with Ctrl+C.
   Keyboard: **Space**, **← →**, **Home/End**; for recordings also **T** (tab or recording) and
   **B** (a bar starts here).
 - **Click a bar** on the tab to play from its nearest note. The page scrolls to follow
-  playback.
+  playback. (Double-click a note to edit it: see [Editing notes](#editing-notes).)
 - **BPM:** type a value and press Enter, or use ▲▼ or the arrow keys. Hold Shift to step
   by 5. It starts at the tempo printed on the tab, or 120.
 - **Sound** chooses the guitar: nylon, steel, jazz, clean, muted, overdriven or distortion.
@@ -265,27 +269,70 @@ and the exports, not how notes are read. Recordings are re-fretted for the new t
 | DADGAD | D A D G A D | Drop D, with the B and top E also lowered a tone |
 
 ### Editing notes
-- Click **Edit notes**, then click a beat on the tab. A panel opens:
-  - **Beat:** length, dots, tuplet (triplet etc.), rest, grace note, P.M., let ring.
-  - **Notes:** a fret box per string (empty = no note, `x` = dead note), plus tie,
-    hammer-on/pull-off, slide and bend.
-  - **Bar:** time signature and tempo starting at this bar.
-- ◀ ▶ move between beats. Other buttons: **♪ Hear beat**, **+ Beat after**, **Delete
-  beat**, and **Undo all edits to this bar**. Esc closes the panel.
+- **Double-click a note** on the tab to choose it: a box marks it, and a panel opens beside
+  the tab. (A single click still plays from there.) Then, from the keyboard:
+
+  | Key | Does |
+  |---|---|
+  | **0**–**9** | sets the fret; two digits quickly make 10–24 |
+  | **x** | a dead note |
+  | **Delete** | removes the note |
+  | **← →** | the beat before or after (into the next bar at the end) |
+  | **↑ ↓** | the string above or below, to type a note there |
+  | **Alt+↑ ↓** | the same note on the string above or below: the fret is worked out |
+  | **Alt+← →** | the note a 16th earlier or later (see below) |
+  | **+ −** | the beat a note value longer or shorter (eighth ↔ quarter…) |
+  | **H** | hear the beat as the tab plays it |
+  | **R** | hear the beat in the recording, to compare |
+  | **N**, **Shift+N** | the next or last place to check (see below) |
+  | **Esc** | done |
+
+  In an empty bar, typing a fret adds a beat for it. If a key can't do what it says (say the
+  string already has a note there), the panel says why.
+- **Undo and redo**: **⌘Z / Ctrl+Z** and **⇧⌘Z / Ctrl+Shift+Z** (or **Ctrl+Y**), or **↶ ↷** in the
+  toolbar. They cover every change to notes, deleted bars, section titles, page breaks and
+  bar lines. Adding files, and changing the tuning, Time, All notes or Notes by, start the
+  history again: they can't be undone.
+- **Moving a note in time** (Alt+← →) goes to the next 16th. Where it lands inside a beat,
+  that beat is split; the beat it left, if nothing else is struck there, joins the one
+  before. Lengths no single note value has are written as a note value and a rest. It
+  stays within its bar, and not in bars with triplets.
+- **N** steps through what's worth checking, in order: bars outlined in red (their beats
+  don't add up), and with **Show velocity** ticked, notes heard quietly (the lightest grey),
+  and with **Show confidence**, notes probably not played (reddish). The panel says which.
+- **The panel** has the rest: length, dots, tuplet, rest, grace note, P.M. and let ring for the
+  beat;
+  a fret box per string with tie, hammer-on/pull-off, velocity, slide and bend; time signature and
+  tempo for the bar; **♪ Hear beat**, **♪ Recording**, **+ Beat after**, **Delete beat**, and
+  **Undo all edits to this bar**. ◀ ▶ move between beats.
+- **Velocity** (Vel, 1–127) is how hard a note is played. In grey is the velocity it was heard
+  at, which **Playback with velocity** plays. A number you type is always played, whether or
+  not that's ticked, and with **Show velocity** the note is shaded by it; **N** no longer stops
+  at it as quiet. Clear the box to go back to how it was heard.
 - Edits apply straight away, and are kept when notes are read again. Recordings and Guitar
   Pro / MusicXML files are redrawn with them, so the tab always shows your version; bars may
-  shift along as you change note lengths. Images and PDFs can't be redrawn: there your edits
-  show in blue and purple over the picture.
-- **Bars** (recordings and Guitar Pro / MusicXML files, not yet images): click a bar, or
-  click one and Shift-click another to select several. The **Bar** panel deletes them:
-  the bars after close up and are numbered on from 1. **Restore deleted bars** (shown
-  when nothing is selected) brings them all back. For a single bar you can also type a
-  **Section title** (shown above the bar, and written to Guitar Pro and MusicXML exports;
-  titles already in a Guitar Pro file show here and can be changed or cleared) and tick
-  **New page from this bar**. All of these are kept in saved projects, and your note edits
-  stay with their bars. In a Guitar Pro file, a note tied over from a deleted bar is
-  struck afresh, and a title, tempo change or repeat sign in deleted bars moves to the
-  bar beside them.
+  shift along as you change note lengths. Bars you've edited are tinted faintly. Images and
+  PDFs can't be redrawn: there your edits show in blue and purple over the picture while a
+  note is chosen.
+- **Bars**: **right-click a bar** for what can be done to it: hear it in the recording, start
+  a bar at the note clicked (**Insert bar line**, recordings), remove a bar line you set, a
+  section title, a new line or a new page from it, delete it, undo your edits to it, or restore deleted bars. **Shift-click**
+  bars to select several (from the one chosen): **Delete** deletes them, **R** plays them in
+  the recording, and right-clicking one of them acts on all.
+  - Deleting, titles, and new lines and pages are for recordings and Guitar Pro / MusicXML files,
+    not yet images. Deleted bars close up and are numbered on from 1. All of these are kept
+    in saved projects, and your note edits stay with their bars. In a Guitar Pro file, a
+    note tied over from a deleted bar is struck afresh, and a title, tempo change or repeat
+    sign in deleted bars moves to the bar beside them.
+  - Section titles show above the bar and are written to Guitar Pro and MusicXML exports;
+    titles already in a Guitar Pro file show there and can be changed or cleared.
+- **Bar lines of a recording can be dragged**: point at one (it turns green), and drag it
+  onto the note the bar should start with. It's the same as starting a bar there with **B**
+  (see Tapping the bars, under [Transcribing recordings](#transcribing-recordings)): the bars
+  after it follow on, up to your next marker. Dragging a bar line you set moves it; dragging
+  one the transcriber placed puts your bar start where you drop it, and the bars around it
+  are counted again from there. Two bars can't be merged into one, as a recording's bars
+  follow the time signature: remove a bar line you set (right-click) instead.
 
 ### Exporting
 Click **Export…**, enter a title, choose the first and last bar (as numbered on the

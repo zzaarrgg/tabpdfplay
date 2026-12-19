@@ -64,6 +64,7 @@ export function toMusicXml(score: Score, opts: MusicXmlOptions = {}): string {
   score.bars.forEach((sb, i) => {
     out.push(`    <measure number="${i + 1}">`);
     if (sb.pageBreak && i > 0) out.push('      <print new-page="yes"/>');
+    else if (sb.lineBreak && i > 0) out.push('      <print new-system="yes"/>');
     const ts = sb.timeSignature.join('/');
     if (i === 0 || ts !== prevTs) out.push(attributes(sb.timeSignature, i === 0, tuning, notation));
     if (sb.section) {

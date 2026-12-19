@@ -26,6 +26,8 @@ export interface ScoreBar {
   section?: string;
   /** This bar starts a new page (recordings and score files). */
   pageBreak?: boolean;
+  /** This bar starts a new line, set by the user (recordings and score files). */
+  lineBreak?: boolean;
   /** The user tapped this bar's first beat (recordings). */
   tapped?: boolean;
 }

@@ -24,6 +24,9 @@ export interface Note {
   /** Chance it was really played, 0-1, from the note filter (likely.ts; notes of recordings
    *  whose attacks were measured only). */
   chance?: number;
+  /** How hard to play it, as a MIDI velocity 1-127, set by the user: played at that, and
+   *  shaded by it, in place of how it was heard. */
+  playVelocity?: number;
 }
 
 export interface Beat {

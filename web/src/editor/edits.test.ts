@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { formatBeat, fromWire, parseBeat } from '@tabpdfplay/shared';
 import {
+  changeLength,
   deleteBeat,
   emptySystem,
   insertBeatAfter,
   moveBeats,
+  moveToString,
   nearestBeat,
+  nudgeNote,
   setFret,
   setRest,
   setRhythm,
+  setVelocity,
   updateBeat,
   updateNote,
 } from './edits';
@@ -103,5 +107,81 @@ describe('moving edits onto a redrawn bar', () => {
   it('leaves positions alone if the bars no longer match', () => {
     const moved = moveBeats(bar(1, [0.2, 0.4]), bar(1, [0.2]), bar(1, [0.1, 0.5]));
     expect(moved.beats.map((b) => b.x)).toEqual([0.2, 0.4]);
+  });
+});
+
+describe('setVelocity', () => {
+  it('sets a velocity, clears it, and ignores nonsense', () => {
+    const beat = parseBeat('0.5 8 1:3 2:5');
+    const set = setVelocity(beat, 1, '64');
+    expect(set.notes[0].playVelocity).toBe(64);
+    expect(set.notes[1].playVelocity).toBeUndefined();
+    expect('playVelocity' in setVelocity(set, 1, '').notes[0]).toBe(false);
+    expect(setVelocity(set, 1, '0')).toBe(set);
+    expect(setVelocity(set, 1, '128')).toBe(set);
+    expect(setVelocity(set, 1, 'loud')).toBe(set);
+  });
+});
+
+describe('changeLength', () => {
+  it('steps between note values, keeping dots', () => {
+    expect(fmt('0.5 8. 1:3', (b) => changeLength(b, 1))).toBe('0.5 4. 1:3');
+    expect(fmt('0.5 8 1:3', (b) => changeLength(b, -1))).toBe('0.5 16 1:3');
+    expect(fmt('0.5 1 1:3', (b) => changeLength(b, 1))).toBe('0.5 1 1:3');
+    expect(fmt('0.5 64 1:3', (b) => changeLength(b, -1))).toBe('0.5 64 1:3');
+  });
+});
+
+describe('moveToString', () => {
+  const tuning = [64, 59, 55, 50, 45, 40];
+  const move = (s: string, from: number, to: number) => {
+    const r = moveToString(parseBeat(s), from, to, tuning);
+    return typeof r === 'string' ? r : formatBeat(r);
+  };
+  it('keeps the pitch', () => {
+    expect(move('0.5 8 1:5', 1, 2)).toBe('0.5 8 2:10');
+    expect(move('0.5 8 3:4', 3, 2)).toBe('0.5 8 2:0');
+    expect(move('0.5 8 2:3t', 2, 3)).toBe('0.5 8 3:7t');
+  });
+  it("won't move onto a note or off the neck", () => {
+    expect(move('0.5 8 1:5 2:3', 1, 2)).toMatch(/already/);
+    expect(move('0.5 8 2:0', 2, 1)).toMatch(/isn't on/);
+    expect(move('0.5 8 1:0', 1, 0)).toMatch(/No string/);
+  });
+});
+
+describe('nudgeNote', () => {
+  const bar = (...beats: string[]) => ({ number: null, timeSignature: null, tempo: null, beats: beats.map(parseBeat) });
+  const nudge = (b: ReturnType<typeof bar>, beat: number, string: number, dir: -1 | 1) => {
+    const r = nudgeNote(b, beat, string, dir);
+    return typeof r === 'string' ? r : { beats: r.bar.beats.map(formatBeat), beat: r.beat };
+  };
+  it('splits the beat it lands in, and the beat left joins the one before', () => {
+    // Quarters 1:0, 2:1, 3:2, 4:3; move 2:1 a 16th later. 1:0 then lasts 5/16: no one
+    // beat is that long, so a quarter and a 16th rest.
+    const r = nudge(bar('0.1 4 1:0', '0.3 4 2:1', '0.5 4 3:2', '0.7 4 4:3'), 1, 2, 1);
+    expect(r).toEqual({ beats: ['0.1 4 1:0', '0.3 16 R', '0.35 8. 2:1', '0.5 4 3:2', '0.7 4 4:3'], beat: 2 });
+    // And back: it joins the rest, and the bar is as it was.
+    const back = nudge(bar('0.1 4 1:0', '0.3 16 R', '0.35 8. 2:1', '0.5 4 3:2', '0.7 4 4:3'), 2, 2, -1);
+    expect(back).toEqual({ beats: ['0.1 4 1:0', '0.3 4 2:1', '0.5 4 3:2', '0.7 4 4:3'], beat: 1 });
+  });
+  it('joins a beat starting where it lands', () => {
+    const r = nudge(bar('0.1 8 1:0', '0.2 16 2:1', '0.3 16 3:2', '0.5 2 R'), 1, 2, 1);
+    expect(r).toEqual({ beats: ['0.1 8. 1:0', '0.3 16 2:1 3:2', '0.5 2 R'], beat: 1 });
+  });
+  it('splits a chord, and leaves a rest where the bar started', () => {
+    const r = nudge(bar('0.1 4 1:0 2:1', '0.6 2. 3:2'), 0, 2, 1);
+    expect(typeof r === 'string' ? r : r.beats).toEqual(['0.1 16 1:0', '0.23 8. 2:1', '0.6 2. 3:2']);
+    const s = nudge(bar('0.1 4 1:0', '0.6 2. 3:2'), 0, 1, 1);
+    expect(typeof s === 'string' ? s : s.beats).toEqual(['0.1 16 R', '0.23 8. 1:0', '0.6 2. 3:2']);
+    // 5/16 after the note: a quarter, then a 16th rest.
+    const t = nudge(bar('0.1 4 1:0', '0.4 4 2:3', '0.7 2 3:2'), 1, 2, -1);
+    expect(typeof t === 'string' ? t : t.beats).toEqual(['0.1 8. 1:0', '0.33 4 2:3', '0.63 16 R', '0.7 2 3:2']);
+  });
+  it('stays in the bar, and out of tuplets', () => {
+    expect(nudge(bar('0.1 4 1:0', '0.5 2. 2:1'), 0, 1, -1)).toMatch(/bar line/);
+    expect(typeof nudge(bar('0.1 4 1:0', '0.5 2. 2:1'), 1, 2, 1)).toBe('object');
+    expect(nudge(bar('0.1 2. 1:0', '0.6 8. 2:1', '0.9 16 3:2'), 2, 3, 1)).toMatch(/bar line/);
+    expect(nudge(bar('0.1 8t3 1:0', '0.2 8t3 1:0', '0.3 8t3 1:0', '0.5 2. 2:1'), 0, 1, 1)).toMatch(/tuplets/);
   });
 });

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { DURATIONS, type Bar, type Beat, type Duration, type ParsedSystem } from '@tabpdfplay/shared';
+import { DURATIONS, type Bar, type Beat, type Duration, type Note, type ParsedSystem } from '@tabpdfplay/shared';
 import {
   BENDS,
   bendKey,
@@ -8,6 +8,7 @@ import {
   setFret,
   setRest,
   setRhythm,
+  setVelocity,
   SLIDES,
   updateBar,
   updateBeat,
@@ -20,6 +21,8 @@ export interface Selection {
   bar: number;
   /** Beat within the bar, or null when the bar has no beats. */
   beat: number | null;
+  /** The string typed on (1 = top line), when a note was chosen. */
+  string?: number;
   /** With shift-click: the other end of a range of bars selected. */
   to?: number;
 }
@@ -30,12 +33,21 @@ interface Props {
   localBar: number;
   bar: Bar;
   beatIndex: number | null;
+  /** The string typed on, highlighted. */
+  string?: number;
+  /** Why the last key did nothing, or what was stepped to (N). */
+  message?: string | null;
   label: string;
   /** Open-string note names, string 1 (top line) first, e.g. e B G D A E. */
   stringNames: string[];
   canRevert: boolean;
-  /** Apply an edit to this bar's line; optionally move the selection to another beat. */
-  onEdit(fn: (sys: ParsedSystem) => ParsedSystem, selectBeat?: number | null): void;
+  /** Apply an edit to this bar's line; optionally move the selection to another beat.
+   *  Edits with the same `key` straight after each other undo together. */
+  onEdit(fn: (sys: ParsedSystem) => ParsedSystem, selectBeat?: number | null, key?: string): void;
+  /** Type on this string. */
+  onString(string: number): void;
+  /** The MIDI velocity a note plays at with Playback with velocity, if known. */
+  velocityOf(note: Note): number | undefined;
   onRevert(): void;
   /** Joining notes heard twice (editor/joinRepeats.ts). */
   canJoin(string: number): boolean;
@@ -47,6 +59,8 @@ interface Props {
   onJoinRepeats(pitch: number | null, bars: number | 'end'): { joined: number; blocked: number };
   onStep(dir: -1 | 1): void;
   onHear(): void;
+  /** Play this beat of the recording, if the bar is one's. */
+  onHearRecording?: () => void;
   onClose(): void;
   /** Tools for the whole bar, shown at the end. */
   barTools?: ReactNode;
@@ -66,8 +80,8 @@ const TUPLETS: { key: string; label: string; value: Beat['tuplet'] }[] = [
 export function BeatEditor(p: Props) {
   const { bar, beatIndex, localBar } = p;
   const beat = beatIndex === null ? null : bar.beats[beatIndex];
-  const editBeat = (fn: (b: Beat) => Beat) => {
-    if (beatIndex !== null) p.onEdit((sys) => updateBeat(sys, localBar, beatIndex, fn));
+  const editBeat = (fn: (b: Beat) => Beat, key?: string) => {
+    if (beatIndex !== null) p.onEdit((sys) => updateBeat(sys, localBar, beatIndex, fn), undefined, key);
   };
 
   return (
@@ -83,6 +97,7 @@ export function BeatEditor(p: Props) {
         <button className="mini" title="Close editor" onClick={p.onClose}>✕</button>
       </header>
 
+      {p.message && <p className="editor-message">{p.message}</p>}
       {p.scoreBar.problem && <p className="editor-problem">⚠ {p.scoreBar.problem}</p>}
 
       <BarFields bar={bar} effective={p.scoreBar.timeSignature} onEdit={(fn) => p.onEdit((sys) => updateBar(sys, localBar, fn))} />
@@ -147,14 +162,16 @@ export function BeatEditor(p: Props) {
             <legend>Notes</legend>
             <table className="strings">
               <thead>
-                <tr><th /><th>Fret</th><th title="Tied from the note before on this string (same fret): it rings on instead of being played again">Tie</th><th title="Hammer-on / pull-off to the next note">H/P</th><th>Slide</th><th>Bend</th><th /></tr>
+                <tr><th /><th>Fret</th><th title="Tied from the note before on this string (same fret): it rings on instead of being played again">Tie</th><th title="Hammer-on / pull-off to the next note">H/P</th>
+                  <th title="How hard it's played, 1-127 (MIDI velocity). Grey: as heard in the recording, played with Playback with velocity. A number you type is always played, and shaded by with Show velocity; clear it to go back">Vel</th>
+                  <th>Slide</th><th>Bend</th><th /></tr>
               </thead>
               <tbody>
                 {p.stringNames.map((name, i) => {
                   const s = i + 1;
                   const note = beat.notes.find((n) => n.string === s);
                   return (
-                    <tr key={s}>
+                    <tr key={s} className={p.string === s ? 'current' : undefined}>
                       <th scope="row">{name}</th>
                       <td>
                         <input
@@ -162,7 +179,8 @@ export function BeatEditor(p: Props) {
                           aria-label={`Fret on ${name} string`}
                           value={note ? (note.dead ? 'x' : String(note.fret)) : ''}
                           placeholder="·"
-                          onChange={(e) => editBeat((b) => setFret(b, s, e.target.value))}
+                          onFocus={() => p.onString(s)}
+                          onChange={(e) => editBeat((b) => setFret(b, s, e.target.value), `fret:${p.scoreBar.index}:${beatIndex}:${s}`)}
                         />
                       </td>
                       <td className={note?.tie && !p.tieHolds(s) ? 'tie-broken' : undefined}>
@@ -172,6 +190,13 @@ export function BeatEditor(p: Props) {
                         )}
                       </td>
                       <td><input type="checkbox" aria-label="Hammer-on or pull-off" disabled={!note} checked={!!note?.legato} onChange={(e) => editBeat((b) => updateNote(b, s, { legato: e.target.checked }))} /></td>
+                      <td>
+                        <VelocityInput
+                          note={note}
+                          heard={note && p.velocityOf(note)}
+                          onChange={(text) => editBeat((b) => setVelocity(b, s, text), `vel:${p.scoreBar.index}:${beatIndex}:${s}`)}
+                        />
+                      </td>
                       <td>
                         <select aria-label="Slide" disabled={!note} value={note?.slide ?? 'none'} onChange={(e) => editBeat((b) => updateNote(b, s, { slide: e.target.value as (typeof SLIDES)[number]['value'] }))}>
                           {SLIDES.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
@@ -203,7 +228,12 @@ export function BeatEditor(p: Props) {
           <JoinRepeats pitches={p.pitches} onJoin={p.onJoinRepeats} />
 
           <div className="editor-actions">
-            <button className="button" onClick={p.onHear} title="Play just this beat">♪ Hear beat</button>
+            <button className="button" onClick={p.onHear} title="Play just this beat of the tab (H)">♪ Hear beat</button>
+            {p.onHearRecording && (
+              <button className="button" onClick={p.onHearRecording} title="Play this beat of the recording, to compare (R)">
+                ♪ Recording
+              </button>
+            )}
             <button
               className="button"
               onClick={() => p.onEdit((sys) => insertBeatAfter(sys, localBar, beatIndex).system, beatIndex! + 1)}
@@ -232,7 +262,44 @@ export function BeatEditor(p: Props) {
       )}
 
       {p.barTools}
+
+      <p className="editor-keys">
+        <kbd>0</kbd>–<kbd>9</kbd> fret (two quickly: 10–24) · <kbd>x</kbd> dead · <kbd>Del</kbd> remove
+        <br />
+        <kbd>←</kbd> <kbd>→</kbd> beat · <kbd>↑</kbd> <kbd>↓</kbd> string · <kbd>+</kbd> <kbd>−</kbd> longer, shorter
+        <br />
+        <kbd>Alt</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> same note on another string · <kbd>Alt</kbd>+<kbd>←</kbd> <kbd>→</kbd> a 16th earlier, later
+        <br />
+        <kbd>H</kbd> hear the tab · <kbd>R</kbd> hear the recording · <kbd>N</kbd> next note or bar to check
+        <br />
+        <kbd>⌘/Ctrl</kbd>+<kbd>Z</kbd> undo, with <kbd>Shift</kbd> redo · <kbd>Esc</kbd> close · right-click a bar for more
+      </p>
     </aside>
+  );
+}
+
+/** A note's velocity: what was typed, or how it was heard (grey). Typing applies a valid
+ *  number straight away; leaving the box with something else puts it back. */
+function VelocityInput({ note, heard, onChange }: { note: Note | undefined; heard: number | undefined; onChange(text: string): void }) {
+  const set = note?.playVelocity;
+  const [text, setText] = useState(set === undefined ? '' : String(set));
+  useEffect(() => setText(set === undefined ? '' : String(set)), [set]);
+  const valid = (t: string) => t.trim() === '' || (/^\d{1,3}$/.test(t.trim()) && Number(t) >= 1 && Number(t) <= 127);
+  return (
+    <input
+      className="vel-input"
+      aria-label="Velocity"
+      inputMode="numeric"
+      disabled={!note || note.dead}
+      value={text}
+      placeholder={note && heard !== undefined ? String(heard) : '·'}
+      onChange={(e) => {
+        const t = e.target.value.replace(/[^\d]/g, '').slice(0, 3);
+        setText(t);
+        if (valid(t)) onChange(t);
+      }}
+      onBlur={() => setText(set === undefined ? '' : String(set))}
+    />
   );
 }
 

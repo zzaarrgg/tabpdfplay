@@ -65,6 +65,9 @@ export interface PlayerControls {
   playBeat(bar: number, beat: number): void;
   /** Seconds into the recording for a tick, or null outside the recording's bars. */
   recordingTime(tick: number): number | null;
+  /** Stop playing, and play the recording from `from` to `to` seconds (to compare a
+   *  beat or bar with what was heard), at the speed set. */
+  playRecordingSpan(from: number, to: number): void;
 }
 
 /** Live playback position, updated outside React so a cursor can animate every frame. */
@@ -107,6 +110,13 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
   const startsRef = useRef<number[]>([]);
   const endsRef = useRef<number[]>([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const spanRef = useRef<HTMLAudioElement | null>(null);
+  const spanFrame = useRef(0);
+  /** Stop a stretch of the recording playing (playRecordingSpan). */
+  const stopSpan = useCallback(() => {
+    cancelAnimationFrame(spanFrame.current);
+    spanRef.current?.pause();
+  }, []);
   const modeRef = useRef(recordingMode);
   modeRef.current = recordingMode;
   const syncRef = useRef<SyncMap | null>(null);
@@ -282,10 +292,17 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
     const url = URL.createObjectURL(media.file);
     audio.src = url;
     audioRef.current = audio;
+    // A second one for playing a stretch of it (playRecordingSpan), apart from the player.
+    const span = new Audio();
+    span.preload = 'auto';
+    span.src = url;
+    spanRef.current = span;
     return () => {
       audio.pause();
+      span.pause();
       URL.revokeObjectURL(url);
       if (audioRef.current === audio) audioRef.current = null;
+      if (spanRef.current === span) spanRef.current = null;
     };
   }, [media?.file]);
   useEffect(() => {
@@ -433,6 +450,7 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
   const controls: PlayerControls = useMemo(
     () => ({
       playPause: () => {
+        stopSpan();
         if (!modeRef.current) {
           apiRef.current?.playPause();
           return;
@@ -472,6 +490,7 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
         else if (audioRef.current?.paused) playRecording();
       },
       playBeat: (bar: number, beat: number) => {
+        stopSpan();
         const b = atScore?.tracks[0]?.staves[0]?.bars[bar]?.voices[0]?.beats[beat];
         if (b && apiRef.current) apiRef.current.playBeat(b);
       },
@@ -481,8 +500,29 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
         const last = Math.min(sync.starts.length, sync.firstBar + sync.bars.length) - 1;
         return tick < sync.starts[sync.firstBar] || tick >= sync.ends[last] ? null : tickToTime(sync, tick);
       },
+      playRecordingSpan: (from: number, to: number) => {
+        const span = spanRef.current;
+        if (!span) return;
+        stopSpan();
+        cancelAnimationFrame(frameRef.current);
+        apiRef.current?.pause();
+        audioRef.current?.pause();
+        liveRef.current.playing = false;
+        setState((s) => ({ ...s, playing: false }));
+        span.playbackRate = audioRef.current?.playbackRate ?? 1;
+        span.currentTime = from;
+        const watch = () => {
+          if (span.paused) return;
+          if (span.currentTime >= to) span.pause();
+          else spanFrame.current = requestAnimationFrame(watch);
+        };
+        span
+          .play()
+          .then(watch)
+          .catch((e: unknown) => setState((s) => ({ ...s, error: `The recording could not be played: ${e instanceof Error ? e.message : String(e)}` })));
+      },
     }),
-    [seekTick, loopFrom, score.tempo, atScore, currentTick, playRecording],
+    [seekTick, loopFrom, score.tempo, atScore, currentTick, playRecording, stopSpan],
   );
 
   return { state, controls, live: liveRef };

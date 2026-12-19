@@ -180,7 +180,7 @@ const isTime = (x: unknown): x is number => typeof x === 'number' && Number.isFi
  *  sense (they're dropped rather than losing the whole recording). */
 function withValidMarks(t: SavedTranscription): SavedTranscription {
   // slowerBeat: an option (beats twice as long) no longer offered; such recordings are counted afresh.
-  const { cuts, sections, pageBreaks, keepAllNotes, barTaps, placedTaps, barLengths, barStarts, slowerBeat: _, ...rest } = t as SavedTranscription & { slowerBeat?: unknown };
+  const { cuts, sections, pageBreaks, lineBreaks, keepAllNotes, barTaps, placedTaps, barLengths, barStarts, slowerBeat: _, ...rest } = t as SavedTranscription & { slowerBeat?: unknown };
   const out: SavedTranscription = rest;
   if (keepAllNotes === true) out.keepAllNotes = true;
   const okCuts = Array.isArray(cuts) ? cuts.filter((c) => Array.isArray(c) && c.length === 2 && isTime(c[0]) && isTime(c[1]) && c[0] <= c[1]) : [];
@@ -189,6 +189,8 @@ function withValidMarks(t: SavedTranscription): SavedTranscription {
   if (okCuts.length) out.cuts = okCuts;
   if (okSections.length) out.sections = okSections;
   if (okBreaks.length) out.pageBreaks = okBreaks;
+  const okLines = Array.isArray(lineBreaks) ? lineBreaks.filter(isTime) : [];
+  if (okLines.length) out.lineBreaks = okLines;
   const okTaps = Array.isArray(barTaps) ? barTaps.filter((r) => Array.isArray(r) && r.length && r.every(isTime)) : [];
   if (okTaps.length) out.barTaps = okTaps;
   const okPlaced = Array.isArray(placedTaps) ? placedTaps.filter(isTime) : [];
@@ -211,6 +213,8 @@ function validBarChanges(c: BarChanges | undefined): BarChanges | undefined {
   const sections = Object.entries(c.sections ?? {}).filter(([k, v]) => isBar(Number(k)) && typeof v === 'string');
   if (deleted.length) out.deleted = deleted;
   if (breaks.length) out.pageBreaks = breaks;
+  const lines = Array.isArray(c.lineBreaks) ? c.lineBreaks.filter(isBar) : [];
+  if (lines.length) out.lineBreaks = lines;
   if (sections.length) out.sections = Object.fromEntries(sections);
   return Object.keys(out).length ? out : undefined;
 }

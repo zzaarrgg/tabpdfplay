@@ -171,7 +171,7 @@ describe('barAtTick', () => {
 
 describe('what was heard of notes of recordings', () => {
   /** One bar of four quarter notes on the top string, each heard as given. */
-  function heardScore(heard: Pick<Note, 'velocity' | 'level' | 'chance'>[]): Score {
+  function heardScore(heard: Pick<Note, 'velocity' | 'level' | 'chance' | 'playVelocity'>[]): Score {
     const beats = heard.map((h, k) => ({
       x: (k + 0.5) / heard.length,
       duration: 4 as const,
@@ -231,6 +231,23 @@ describe('what was heard of notes of recordings', () => {
     const relative = (k: number) => levels[k] - synthLoudest(25, 64 + k);
     const top = Math.max(...levels.map((_, k) => relative(k)));
     expect(played[0]).toBe(velocityBelowLoudest(relative(0) - top));
+  });
+
+  it('plays and shades a velocity the user set, with or without Playback with velocity', () => {
+    const levels = [10, 16, 22, 22];
+    const s = heardScore(levels.map((level, k) => ({ velocity: 0.781, level, ...(k === 3 && { playVelocity: 20 }) })));
+    const off = velocities(s, { program: 25 });
+    expect(off[3]).toBe(20);
+    expect(new Set(off.slice(0, 3)).size).toBe(1); // the others as alphaTab plays them
+    const on = velocities(s, { velocity: true, program: 25 });
+    expect(on[3]).toBe(20);
+    expect(on.slice(0, 3)).toEqual(velocities(heardScore(levels.map((level) => ({ velocity: 0.781, level }))), { velocity: true, program: 25 }).slice(0, 3));
+    // Hearing one beat goes by alphaTab's dynamics: the nearest step.
+    const at = toAlphaTab(s, { program: 25 });
+    expect(notesOf(at)[3].dynamics).toBe(0);
+    // Shaded as the quietest.
+    const greys = notesOf(toAlphaTab(s, { shade: { loudness: true, confidence: false } })).map((n) => fretColour(n));
+    expect(greys[3]).toBe(fretColour(notesOf(toAlphaTab(heardScore([{ level: 0 }, { level: 30 }]), { shade: { loudness: true, confidence: false } }))[0]));
   });
 
   it('turns dB below the loudest into a velocity, and back', () => {

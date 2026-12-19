@@ -296,10 +296,44 @@ The pipeline for an image (or a PDF without readable text) is:
 
 ## Note editor
 
-- **Edit notes** mode: click a beat on the image to open a side panel. It edits note
-  lengths, dots and tuplets; rest, P.M. and let ring; the fret on each string; ties,
-  hammer-ons/pull-offs, slides and bends; and the bar's time signature and tempo. It can
-  insert or delete beats, play a single beat, and undo a bar back to what was read.
+- **On the tab, no mode.** A click plays from there; a double-click chooses the note
+  nearest (the beat by x, the string by the nearest line) and opens the side panel. (There
+  was an "Edit notes" mode, where a click chose a beat instead: it hid editing behind a
+  button and made clicking mean two things.) The second click of a double-click doesn't
+  play from there again. Keys, taken before the player's (capture phase, so ← → step
+  beats rather than bars while a note is chosen), cover the common corrections: frets
+  (two digits within a second make 10-24, and are one undo step), dead notes, removing,
+  the same pitch on the next string (`moveToString`), a 16th earlier or later
+  (`nudgeNote`), a note value longer or shorter (`changeLength`), hearing the beat in the
+  tab (H) or recording (R), and N to step through `editor/doubtful.ts`: bars that don't
+  add up, and notes as shaded, quiet or doubtful. The panel keeps the rest: lengths,
+  dots and tuplets; rest, P.M. and let ring; ties, hammer-ons/pull-offs, slides and
+  bends; the bar's time signature and tempo; inserting and deleting beats; undoing a bar
+  back to what was read.
+  - `nudgeNote` works on the bar's onsets in 256ths of a whole note (a double-dotted 64th
+    is whole in it): take the note out, put it in a beat starting at the new onset or
+    split the beat it lands in, let the beat it left join the one before if nothing else
+    is struck there, then write each gap as one note value if one fits, else the longest
+    that fits and rests. Nudging back undoes it exactly, as the rest left by the first
+    split is where the note lands. Bars with tuplets are refused rather than guessed at.
+  - Right-click opens a menu of bar actions (`BarMenu`); dragging a bar line of a
+    recording onto a note is the B key (a bar start exactly there), plus taking away the
+    bar start the user gave at the old line, as one step. Merging two bars isn't offered:
+    a recording's bars follow the time signature, so the arranger would count two again.
+- **Undo and redo (`useTabDocument`).** Each step keeps the whole document from before a
+  change. Documents are immutable and share their parts, so a step costs little. Every
+  change to notes, deleted bars, titles, page breaks and bar starts records one. Two
+  cases needed care:
+  - Changes that redraw a recording or score file go through the queue, so for a moment
+    the document has its new settings but its old drawing. A change made then joins the
+    step before rather than saving that half-drawn document, and undo and redo wait
+    for the queue (without showing as loading).
+  - Notes being read from images when undoing are kept unless their lines moved, and
+    recordings are drawn again if the note shading has changed since the step.
+  - Adding files, the tuning, Time, All notes and Notes by start the history again: they
+    re-count or re-fret recordings and drop edits, and undoing past them would take files
+    out or bring back edits to bars that no longer exist. The bar starts' own history
+    ("Undo taps") became this one.
 - **Edits are stored per bar on top of** what was read, never overwriting it. That
   makes "undo all edits to this bar" simple, and re-reading never loses edits.
 - **Bar IDs (`state/barEdits.ts`).** Edits are keyed by a lasting bar ID, not by line or

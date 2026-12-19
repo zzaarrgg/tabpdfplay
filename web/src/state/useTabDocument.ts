@@ -110,6 +110,26 @@ interface DocData {
   generation: number;
 }
 
+/** The document before a change, and the note shading it was drawn with. */
+interface Snapshot {
+  data: DocData;
+  shading: string;
+}
+
+/** A change that can be undone: the document before it. */
+interface HistoryStep {
+  before: Snapshot;
+  what: 'notes' | 'bars' | 'bar lines';
+  /** Changes to the same thing straight after each other are one step. */
+  key?: string;
+  /** For bar lines: the recording. */
+  file?: File;
+  /** When it was last added to (performance.now()). */
+  at: number;
+}
+const HISTORY_STEPS = 200;
+const SAME_STEP_MS = 1500;
+
 const EMPTY: DocData = { sources: [], pages: [], systems: [], parse: [], edits: {}, tuning: STANDARD_TUNING, generation: 0 };
 
 type PlayerSettings = Pick<ProjectState, 'bpm' | 'program'>;
@@ -203,7 +223,7 @@ async function loadSource(
       track = picked;
     }
   }
-  const { score, kept, pageBreaks } = applyBarChanges(original, saved.barChanges);
+  const { score, kept, pageBreaks, lineBreaks } = applyBarChanges(original, saved.barChanges);
   const read = scoreToNotes(score, track);
   const staffOf = (s: alphaTab.model.Score) => tabStaff(s.tracks[track]);
   const drawable: Drawable = {
@@ -219,7 +239,7 @@ async function loadSource(
   await loadMusicFont(musicFont.family);
   const marks = score.masterBars.map((mb, k): BarMark => {
     const section = sectionText(mb);
-    return { ...(section && { section }), ...(pageBreaks.has(k) && { pageBreak: true }) };
+    return { ...(section && { section }), ...(pageBreaks.has(k) && { pageBreak: true }), ...(lineBreaks.has(k) && { lineBreak: true }) };
   });
   return {
     ...drawScore(drawable, saved.editsFor?.(drawable) ?? {}, start, musicFont.family),
@@ -405,6 +425,70 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
     return run;
   }, []);
 
+  /** Run after the queued operations (redraws), without showing it as loading. */
+  const afterQueue = useCallback((fn: () => void) => {
+    const run = queue.current.then(fn);
+    queue.current = run.catch(() => undefined);
+  }, []);
+
+  // Undo and redo. Each step keeps the whole document from before a change: its parts are
+  // shared with the document after it, so this is cheap. A change made while a redraw is
+  // still being made joins the step before (the document then is half drawn), and so do
+  // quick changes to the same thing (typing "12"). Adding files, the tuning, the counting
+  // and the detector can't be undone: they start the history again.
+  const history = useRef<{ past: HistoryStep[]; future: HistoryStep[] }>({ past: [], future: [] });
+  const [steps, setSteps] = useState({ undo: 0, redo: 0, last: undefined as HistoryStep | undefined });
+  const showSteps = () => setSteps({ undo: history.current.past.length, redo: history.current.future.length, last: history.current.past.at(-1) });
+  /** Redraws asked for and not finished. */
+  const redrawing = useRef(0);
+  const snapshot = (): Snapshot => ({ data: ref.current, shading: JSON.stringify(noteShading) });
+  const remember = useCallback((what: HistoryStep['what'], opts: { key?: string; file?: File } = {}) => {
+    const h = history.current;
+    const last = h.past.at(-1);
+    const now = performance.now();
+    h.future = [];
+    if (redrawing.current > 0 || (opts.key && last?.key === opts.key && now - last.at < SAME_STEP_MS)) {
+      if (last) last.at = now;
+    } else {
+      h.past.push({ before: snapshot(), what, at: now, ...opts });
+      if (h.past.length > HISTORY_STEPS) h.past.shift();
+    }
+    showSteps();
+  }, []);
+  const forget = useCallback(() => {
+    history.current = { past: [], future: [] };
+    showSteps();
+  }, []);
+  /** Undo (from past to future) or redo (the other way): go back to a step's document. */
+  const step = useCallback(
+    (redo: boolean) =>
+      afterQueue(() => {
+        const h = history.current;
+        const [from, to] = redo ? [h.future, h.past] : [h.past, h.future];
+        const s = from.pop();
+        if (!s) return;
+        to.push({ ...s, before: snapshot(), at: 0 });
+        const cur = ref.current;
+        const d = s.before.data;
+        // Notes being read for images stay, unless their lines moved.
+        const moved = d.systems.length !== cur.systems.length || d.systems.some((sys, i) => sys !== cur.systems[i] && !sys.fromScore);
+        const reading = cur.parse.some((ps) => ps.status === 'parsing');
+        if (moved && reading) abortRef.current?.abort();
+        let next: DocData = {
+          ...d,
+          generation: moved && reading ? cur.generation + 1 : cur.generation,
+          parse: d.parse.map((ps, i) => (d.systems[i] === cur.systems[i] && cur.parse[i] ? cur.parse[i] : ps.status === 'parsing' ? { status: 'pending' } : ps)),
+        };
+        // Drawn with other shading than now: draw the recordings again.
+        if (s.before.shading !== JSON.stringify(noteShading)) next = withEdits(next, next.edits, (src) => !!src.transcription);
+        update(() => next);
+        showSteps();
+      }),
+    [afterQueue, update],
+  );
+  const undo = useCallback(() => step(false), [step]);
+  const redo = useCallback(() => step(true), [step]);
+
   /** Append files to the document. */
   const addFiles = useCallback(
     (files: File[]) =>
@@ -459,10 +543,11 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
             problems.push(`${file.name}: ${e instanceof Error ? e.message : String(e)}`);
           }
         }
+        forget();
         if (problems.length) setError(problems.join(' '));
         if (notes.length) setNotice(notes.join(' '));
       }),
-    [enqueue, update],
+    [enqueue, update, forget],
   );
 
   /** Replace the document with a saved project. Returns its saved player settings. */
@@ -545,13 +630,14 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
             if (lost) setNotice(`Edits to ${lost} line${lost === 1 ? '' : 's'} could not be restored, as the lines changed.`);
           }
           update(() => (project.lineEdits ? withEdits(next, next.edits, true) : next));
+          forget();
           return { bpm: project.bpm, program: project.program };
         } catch (e) {
           setError(e instanceof Error ? e.message : String(e));
           return undefined;
         }
       }),
-    [enqueue, update],
+    [enqueue, update, forget],
   );
 
   /** Add files, or open a project if the file is one. */
@@ -578,8 +664,9 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
         setError(undefined);
         setNotice(undefined);
         update((d) => ({ ...EMPTY, tuning: d.tuning, generation: d.generation + 1 }));
+        forget();
       }),
-    [enqueue, update],
+    [enqueue, update, forget],
   );
 
   /** Read notes for lines not read yet (or every line, if `all`). */
@@ -626,7 +713,9 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
    *  recordings and score files are drawn again, which can move bars to other lines, so
    *  changes to several lines have to be made together. */
   const editLines = useCallback(
-    (changes: [index: number, fn: (sys: ParsedSystem) => ParsedSystem][]) =>
+    (changes: [index: number, fn: (sys: ParsedSystem) => ParsedSystem][], key?: string) => {
+      if (!changes.length) return;
+      remember('notes', { key });
       update((d) => {
         let edits = d.edits;
         for (const [index, fn] of changes) {
@@ -636,22 +725,28 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
           edits = recordEdits(sys, read, fn(applyEdits(sys, read, edits) ?? read), edits);
         }
         return withEdits(d, edits);
-      }),
-    [update],
+      });
+    },
+    [update, remember],
   );
-  const edit = useCallback((index: number, fn: (sys: ParsedSystem) => ParsedSystem) => editLines([[index, fn]]), [editLines]);
+  /** Change a line; changes with the same `key` straight after each other undo together. */
+  const edit = useCallback(
+    (index: number, fn: (sys: ParsedSystem) => ParsedSystem, key?: string) => editLines([[index, fn]], key),
+    [editLines],
+  );
 
   /** Undo edits to one bar of a line. */
   const revertBar = useCallback(
-    (index: number, localBar: number) =>
-      update((d) => {
-        const sys = d.systems[index];
-        const id = sys && barIdAt(sys, localBar);
-        if (!id || !d.edits[id]) return d;
-        const { [id]: _, ...edits } = d.edits;
-        return withEdits(d, edits);
-      }),
-    [update],
+    (index: number, localBar: number) => {
+      const d = ref.current;
+      const sys = d.systems[index];
+      const id = sys && barIdAt(sys, localBar);
+      if (!id || !d.edits[id]) return;
+      remember('notes');
+      const { [id]: _, ...edits } = d.edits;
+      update((cur) => withEdits(cur, edits));
+    },
+    [update, remember],
   );
 
   /**
@@ -672,7 +767,9 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
       }
       if (p.queued) return;
       p.queued = true;
+      redrawing.current++;
       void enqueue(async () => {
+       try {
         const { files: which, drop } = pending.current;
         pending.current = { files: new Set(), drop: new Set(), queued: false };
         const d = ref.current;
@@ -768,6 +865,9 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
           };
           return late ? withEdits(now, edits) : now;
         });
+       } finally {
+        redrawing.current--;
+       }
       });
     },
     [enqueue, update],
@@ -778,10 +878,11 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
   const setTuning = useCallback(
     (tuning: Tuning) => {
       update((d) => ({ ...d, tuning }));
+      forget();
       const files = recordingFiles();
       if (files.length) rebuild(files, true);
     },
-    [update, rebuild],
+    [update, rebuild, forget],
   );
 
   /** How recordings are written: the time signature (undefined: chosen from the notes),
@@ -792,9 +893,10 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
         ...d,
         sources: d.sources.map((src) => (src.transcription ? { ...src, transcription: { ...src.transcription, ...counting } } : src)),
       }));
+      forget();
       rebuild(recordingFiles(), true);
     },
-    [update, rebuild],
+    [update, rebuild, forget],
   );
 
   /** Shade recordings' fret numbers by how loud they were heard and how likely they were
@@ -855,9 +957,10 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
             return detection && src.transcription ? { ...src, transcription: { ...src.transcription, detection } } : src;
           }),
         }));
+        forget();
         rebuild([...changed.keys()], true);
       }),
-    [enqueue, update, rebuild],
+    [enqueue, update, rebuild, forget],
   );
 
   /** Change one source (its transcription or bar changes) and redraw it. */
@@ -913,6 +1016,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
       if (!a || !b || a.source !== b.source) return 'Only bars of one file can be deleted at a time.';
       if (!isDrawn(a.source)) return "Bars of images and PDFs can't be deleted yet.";
       if (a.index === 0 && b.index === a.count - 1) return "A file's last bars can't all be deleted.";
+      remember('bars');
       const src = a.source;
       if (src.transcription) {
         const bars = src.timing!.bars;
@@ -927,11 +1031,12 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
       }
       return null;
     },
-    [barSource, changeSource],
+    [barSource, changeSource, remember],
   );
 
   /** Bring back every deleted bar. */
   const restoreBars = useCallback(() => {
+    if (ref.current.sources.some((src) => src.transcription?.cuts?.length || src.barChanges?.deleted?.length)) remember('bars');
     for (const src of ref.current.sources) {
       if (src.transcription?.cuts?.length) {
         changeSource(src.file, (s) => {
@@ -946,10 +1051,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
         });
       }
     }
-  }, [changeSource]);
-
-  /** Earlier bar starts given for each recording, for undoing. */
-  const tapHistory = useRef(new Map<File, BarHints[]>());
+  }, [changeSource, remember]);
 
   const putHints = useCallback(
     (file: File, { barTaps, placedTaps, barLengths, barStarts }: BarHints) =>
@@ -976,10 +1078,10 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
       const next = fn(old, src.timing.bars);
       const text = (h: BarHints) => JSON.stringify([h.barTaps ?? [], h.placedTaps ?? [], h.barStarts ?? []]);
       if (text(next) === text(old)) return;
-      tapHistory.current.set(file, [...(tapHistory.current.get(file) ?? []), old]);
+      remember('bar lines', { file });
       putHints(file, next);
     },
-    [putHints],
+    [putHints, remember],
   );
 
   /** Put bar lines where the user tapped (runs of seconds into the recording, each tapped in
@@ -991,6 +1093,14 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
 
   /** Start a bar exactly at `time`. */
   const startBar = useCallback((file: File, time: number) => changeHints(file, (hints, bars) => addBarStart(hints, time, bars)), [changeHints]);
+
+  /** Move a bar line: take away the bar start the user gave at `from`, if any, and start a
+   *  bar exactly at `to`, as one step. */
+  const moveBarStart = useCallback(
+    (file: File, from: number | null, to: number) =>
+      changeHints(file, (hints, bars) => addBarStart(from === null ? hints : removeBarStart(hints, from, bars), to, bars)),
+    [changeHints],
+  );
 
   /**
    * When beat `beat` of a recording's bar was heard, in seconds, if the user has edited that
@@ -1016,23 +1126,15 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
   /** Back to the bars as first transcribed. */
   const clearTaps = useCallback((file: File) => changeHints(file, () => ({})), [changeHints]);
 
-  /** Undo the last change to a recording's bar starts. */
-  const undoTaps = useCallback(
-    (file: File) => {
-      const history = tapHistory.current.get(file);
-      if (!history?.length) return;
-      tapHistory.current.set(file, history.slice(0, -1));
-      putHints(file, history[history.length - 1]);
-    },
-    [putHints],
-  );
-  const canUndoTaps = useCallback((file: File) => !!tapHistory.current.get(file)?.length, []);
+  /** Whether the last change, to undo, was to the bar starts of the recording `file`. */
+  const canUndoTaps = useCallback((file: File) => steps.last?.what === 'bar lines' && steps.last.file === file, [steps]);
 
   /** Set (or with an empty title, remove) the section title starting at a bar. */
   const setSection = useCallback(
     (bar: number, title: string) => {
       const at = barSource(bar);
       if (!at || !isDrawn(at.source)) return;
+      remember('bars');
       const src = at.source;
       if (src.transcription) {
         const bars = src.timing!.bars;
@@ -1047,34 +1149,37 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
         changeSource(src.file, (s) => ({ ...s, barChanges: { ...s.barChanges, sections: { ...s.barChanges?.sections, [i]: title.trim() } } }));
       }
     },
-    [barSource, changeSource],
+    [barSource, changeSource, remember],
   );
 
-  /** Start (or stop starting) a new page at a bar. */
-  const setPageBreak = useCallback(
-    (bar: number, on: boolean) => {
+  /** Start (or stop starting) a new page, or a new line, at a bar. */
+  const setBreak = useCallback(
+    (bar: number, kind: 'pageBreaks' | 'lineBreaks', on: boolean) => {
       const at = barSource(bar);
       if (!at || at.index === 0 || !isDrawn(at.source)) return;
+      remember('bars');
       const src = at.source;
       if (src.transcription) {
         const bars = src.timing!.bars;
         changeSource(src.file, (s) => {
           const t = s.transcription!;
-          const breaks = (t.pageBreaks ?? []).filter((x) => barAtTime(bars, x) !== at.index);
+          const breaks = (t[kind] ?? []).filter((x) => barAtTime(bars, x) !== at.index);
           if (on) breaks.push(barAnchor(bars[at.index]));
-          return { ...s, transcription: { ...t, pageBreaks: breaks.sort((x, y) => x - y) } };
+          return { ...s, transcription: { ...t, [kind]: breaks.sort((x, y) => x - y) } };
         });
       } else if (at.inFile !== undefined) {
         const i = at.inFile;
         changeSource(src.file, (s) => {
-          const breaks = (s.barChanges?.pageBreaks ?? []).filter((x) => x !== i);
+          const breaks = (s.barChanges?.[kind] ?? []).filter((x) => x !== i);
           if (on) breaks.push(i);
-          return { ...s, barChanges: { ...s.barChanges, pageBreaks: breaks.sort((x, y) => x - y) } };
+          return { ...s, barChanges: { ...s.barChanges, [kind]: breaks.sort((x, y) => x - y) } };
         });
       }
     },
-    [barSource, changeSource],
+    [barSource, changeSource, remember],
   );
+  const setPageBreak = useCallback((bar: number, on: boolean) => setBreak(bar, 'pageBreaks', on), [setBreak]);
+  const setLineBreak = useCallback((bar: number, on: boolean) => setBreak(bar, 'lineBreaks', on), [setBreak]);
 
   /** Parse results with edits applied: what playback and export use. */
   const results = useMemo(
@@ -1099,7 +1204,7 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
       if (first === undefined) continue;
       src.marks.forEach((m, j) => {
         const b = assembled.bars[first + j];
-        if (b && (m.section || m.pageBreak || m.tapped || m.problem)) assembled.bars[first + j] = { ...b, ...m, problem: b.problem ?? m.problem ?? null };
+        if (b && (m.section || m.pageBreak || m.lineBreak || m.tapped || m.problem)) assembled.bars[first + j] = { ...b, ...m, problem: b.problem ?? m.problem ?? null };
       });
     }
     // Bars the reader was unsure of, until the user accepts them, edits them or has Claude check them.
@@ -1236,13 +1341,18 @@ export function useTabDocument(opts: { chooseTrack?: ChooseTrack } = {}) {
     restoreBars,
     setSection,
     setPageBreak,
+    setLineBreak,
     tapBars,
     startBar,
     heardTime,
     untapBar,
+    moveBarStart,
     clearTaps,
-    undoTaps,
     canUndoTaps,
+    undo,
+    redo,
+    canUndo: steps.undo > 0,
+    canRedo: steps.redo > 0,
     saveProject,
   };
 }

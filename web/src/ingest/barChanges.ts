@@ -22,6 +22,8 @@ export interface BarChanges {
   sections?: Record<number, string>;
   /** Bars (index in the file) that start a new page. */
   pageBreaks?: number[];
+  /** Bars (index in the file) that start a new line. */
+  lineBreaks?: number[];
 }
 
 export interface ChangedScore {
@@ -30,6 +32,8 @@ export interface ChangedScore {
   kept: number[];
   /** Bars (index in `score`) that start a new page. */
   pageBreaks: Set<number>;
+  /** Bars (index in `score`) the user started a new line with. */
+  lineBreaks: Set<number>;
 }
 
 /** The text shown for a bar's section, if it starts one. */
@@ -40,7 +44,7 @@ export function sectionText(mb: alphaTab.model.MasterBar): string | undefined {
 }
 
 export function hasBarChanges(c: BarChanges | undefined): boolean {
-  return !!c && (!!c.deleted?.length || !!c.pageBreaks?.length || Object.keys(c.sections ?? {}).length > 0);
+  return !!c && (!!c.deleted?.length || !!c.pageBreaks?.length || !!c.lineBreaks?.length || Object.keys(c.sections ?? {}).length > 0);
 }
 
 /**
@@ -80,7 +84,8 @@ export function applyBarChanges(score: alphaTab.model.Score, changes: BarChanges
   const newIndex = new Map(kept.map((orig, k) => [orig, k]));
   const remap = (xs: Iterable<number>) => [...xs].flatMap((i) => (newIndex.has(i) ? [newIndex.get(i)!] : []));
   const pageBreaks = new Set(remap((changes.pageBreaks ?? []).filter(valid)).filter((k) => k > 0));
-  const lineBreaks = score.tracks.map((t) => new Set([...remap(t.lineBreaks ?? []), ...pageBreaks]));
+  const userLines = new Set(remap((changes.lineBreaks ?? []).filter(valid)).filter((k) => k > 0));
+  const lineBreaks = score.tracks.map((t) => new Set([...remap(t.lineBreaks ?? []), ...pageBreaks, ...userLines]));
 
   let out = score;
   if (deleted.size) {
@@ -100,7 +105,7 @@ export function applyBarChanges(score: alphaTab.model.Score, changes: BarChanges
   out.tracks.forEach((t, i) => {
     t.lineBreaks = lineBreaks[i].size ? lineBreaks[i] : undefined;
   });
-  return { score: out, kept, pageBreaks };
+  return { score: out, kept, pageBreaks, lineBreaks: userLines };
 }
 
 /**

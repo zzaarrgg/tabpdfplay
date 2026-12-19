@@ -40,6 +40,8 @@ export interface SavedTranscription {
   sections?: { at: number; title: string }[];
   /** A new page starts with the bar playing at each of these times. */
   pageBreaks?: number[];
+  /** A new line starts with the bar playing at each of these times. */
+  lineBreaks?: number[];
   /** First beats of bars, tapped by the user (shared bars.ts): runs of times in seconds,
    *  each tapped in one go. Once drawn they are moved to `placedTaps` (settleTaps), as
    *  where they go depends on the whole run. */
@@ -69,10 +71,11 @@ export interface RecordingTiming {
   placed: Required<Pick<BarHints, 'placedTaps' | 'barLengths'>>;
 }
 
-/** Section title and page break for each bar of a recording, and whether its start was tapped. */
+/** Section title, page and line break for each bar of a recording, and whether its start was tapped. */
 export interface BarMark {
   section?: string;
   pageBreak?: boolean;
+  lineBreak?: boolean;
   tapped?: boolean;
   /** Why this bar needs checking: it was left another length between the user's bar starts. */
   problem?: string;
@@ -262,6 +265,10 @@ export function transcriptionToScore(
   for (const at of t.pageBreaks ?? []) {
     const i = barAtTime(timing.bars, at);
     if (i) marks[i].pageBreak = true; // never before the first bar
+  }
+  for (const at of t.lineBreaks ?? []) {
+    const i = barAtTime(timing.bars, at);
+    if (i) marks[i].lineBreak = true;
   }
 
   const scoreBars: ScoreBar[] = kept.map((k, index) => ({

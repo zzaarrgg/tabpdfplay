@@ -55,10 +55,11 @@ describe('bar changes to score files', () => {
   });
 
   it('starts pages where asked, counted after deletions', () => {
-    const { score, pageBreaks } = applyBarChanges(file(), { deleted: [1], pageBreaks: [0, 3] });
+    const { score, pageBreaks, lineBreaks } = applyBarChanges(file(), { deleted: [1], pageBreaks: [0, 3], lineBreaks: [0, 2] });
+    expect([...lineBreaks]).toEqual([1]);
     // Bar 0 already starts the first page.
     expect([...pageBreaks]).toEqual([2]);
-    expect([...(score.tracks[0].lineBreaks ?? [])]).toEqual([2]);
+    expect([...(score.tracks[0].lineBreaks ?? [])].sort()).toEqual([1, 2]);
   });
 
   it('keeps repeat signs balanced', () => {
