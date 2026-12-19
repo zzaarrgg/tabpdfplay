@@ -264,7 +264,12 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
     if (audioRef.current) audioRef.current.playbackRate = Math.min(4, Math.max(0.25, speed));
     const live = liveRef.current;
     // Re-anchor the estimate so the cursor doesn't jump when the speed changes mid-play.
-    if (live.playing && apiRef.current && !recordingMode) Object.assign(live, { tick: apiRef.current.tickPosition, at: performance.now() });
+    // Only while the tab itself plays: just after switching from the recording, the synth
+    // is still where it was paused, and the switch below sets the position.
+    const api = apiRef.current;
+    if (live.playing && api && !recordingMode && api.playerState === alphaTab.synth.PlayerState.Playing) {
+      Object.assign(live, { tick: api.tickPosition, at: performance.now() });
+    }
     // In recording mode the position is read from the audio every frame: no estimate.
     live.speed = recordingMode ? 0 : speed;
   }, [bpm, score.tempo, recordingMode]);
@@ -287,15 +292,6 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
     syncRef.current =
       media && atScore ? { firstBar: media.firstBar, bars: media.bars, starts: startsRef.current, ends: endsRef.current } : null;
   }, [media, atScore]);
-
-  // Switching what's heard stops playback, keeping the position.
-  useEffect(() => {
-    apiRef.current?.pause();
-    audioRef.current?.pause();
-    const live = liveRef.current;
-    live.playing = false;
-    setState((s) => ({ ...s, playing: false }));
-  }, [recordingMode]);
 
   // Playing the recording: follow its time every frame.
   const frameRef = useRef(0);
@@ -411,6 +407,28 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
       })
       .catch((e: unknown) => setState((s) => ({ ...s, error: `The recording could not be played: ${e instanceof Error ? e.message : String(e)}` })));
   }, [followRecording]);
+
+  // Switching what's heard while playing carries on from the same place in the other (to
+  // compare the tab with the recording by ear); while paused it keeps the position.
+  useEffect(() => {
+    const api = apiRef.current;
+    const audio = audioRef.current;
+    const live = liveRef.current;
+    // Where the one switched from was: the synth's own position, or the recording's own
+    // time. (modeRef already says the new mode.)
+    const sync = syncRef.current;
+    const tick = recordingMode ? (api?.tickPosition ?? live.tick) : audio && sync ? timeToTick(sync, audio.currentTime) : live.tick;
+    const carryOn = live.playing;
+    cancelAnimationFrame(frameRef.current);
+    api?.pause();
+    audio?.pause();
+    live.playing = false;
+    setState((s) => ({ ...s, playing: false }));
+    if (!carryOn) return;
+    seekTick(tick);
+    if (recordingMode) playRecording();
+    else api?.play();
+  }, [recordingMode, seekTick, playRecording]);
 
   const controls: PlayerControls = useMemo(
     () => ({

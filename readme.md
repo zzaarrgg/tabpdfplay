@@ -187,7 +187,8 @@ Both start the server (port 8787) and the web app. Stop them with Ctrl+C.
     the server redoes its saved transcription once. Edits to the old one don't carry over.
   - To check how closely playback follows a recording, see `web/scripts/velocity.ts`.
 - The **Tab / Recording** switch in the player chooses what you hear: the tab played, or
-  the recording itself, with the cursor following it bar by bar. Press **T** to switch. Clicking a bar, the
+  the recording itself, with the cursor following it bar by bar. Press **T** to switch;
+  while playing, it carries on from the same place in the other. Clicking a bar, the
   arrow keys and the BPM control work in both: lowering the BPM slows the recording down
   without changing its pitch.
 - **Loop** (1, 2, 4 or 8 bars) plays the bars from the cursor over and over, in either
