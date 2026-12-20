@@ -226,19 +226,26 @@ The pipeline for an image (or a PDF without readable text) is:
   its fret, not an x.
 
 ### The local reader (`PARSER=local`, `shared/src/read/`)
-- **Decision:** a pixel reader with no model and no network, for Guitar Pro-style tab
+- **Decision:** a pixel reader with no login and no network, for Guitar Pro-style tab
   (frets on the strings, rhythm as stems under the staff). It returns the same compact
   format as Claude, so validation, snapping and the rest are shared.
-- Frets are dark shapes centred on a string, matched against digit templates taken from
-  the page. Rhythm comes from the stems, flags and beams under the staff; tuplets from a
+- Frets are dark shapes centred on a string, read by a small neural network that runs in
+  plain TypeScript (`digitNet.ts`, 96,000 weights in `digitWeights.ts`). It was trained on
+  digits of scanned magazines and drawn ones, made worse at random, by
+  `scripts/train-image-digits.py` (PyTorch in WSL). Other numbers are still matched
+  against templates. Rhythm comes from the stems, flags and beams under the staff; tuplets from a
   3 or 6 in a bracket; grace notes from a short stem with a stroke through it; rests,
   ties, hammer-on arcs, slides, time signature, tempo and bar numbers are read too.
 - Every reading has a score; the weakest in a bar is the bar's **confidence**. Bars under
   0.7 are outlined in amber with **Ask Claude** and **Accept** buttons, and a dropdown
   does all of them at once. Ask Claude re-reads only those bars, with `VERIFY_PARSER`
   (default `claude-cli`). The PARSER backend does the checking when it is a Claude one.
-- Result on Breaking the Law (provisional golden set): bars and rhythm 100%, frets 99%,
-  marks 97%.
+- **Scans:** a page on which no tab is found is cleaned and tried again (`findTab` in
+  `cleanScan.ts`): paper evened out to white, page turned straight, string and bar lines
+  drawn again in light grey. The app then shows the cleaned page.
+- Result on Breaking the Law (provisional golden set), bars / rhythm / frets / marks: clean
+  100 / 100 / 100 / 97%, low-res (91 ppi) 96 / 97 / 98 / 96%, scan-like 100 / 100 / 99 / 97%.
+  This song was used for tuning. Held-out results: `docs/low-res-and-scans.md`.
 - `PARSER=local-vlm` (experimental) asks a vision-language model through Ollama
   (`OLLAMA_URL`, `VLM_MODEL`, default Qwen3-VL 8B) instead; it is still being measured.
 

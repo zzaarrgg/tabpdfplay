@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PNG } from 'pngjs';
 import {
-  detectLayout,
+  findTab,
   formatBeat,
   fromWire,
   parseScale,
@@ -72,10 +72,13 @@ for (const file of files) {
   const expected = fromWire(WireSystem.parse({ bars: golden.bars }));
   if (expected.errors.length) throw new Error(`${file}: ${expected.errors.join('; ')}`);
 
-  const png = PNG.sync.read(fs.readFileSync(path.join(root, 'samples', golden.image)));
+  let png: PNG = PNG.sync.read(fs.readFileSync(path.join(root, 'samples', golden.image)));
+  // As the app does with a page that looks like a scan.
+  const { img, systems } = findTab(png);
+  if (img !== png) png = Object.assign(new PNG({ width: img.width, height: img.height }), { data: Buffer.from(img.data) });
   // When the layout finder sees nothing (e.g. scans), fall back to the whole image, which for the
   // degraded golden strips is one line: this scores the reader as if a scan front end had found it.
-  const found = detectLayout(png)[golden.system];
+  const found = systems[golden.system];
   if (!found) console.log(`\n${file}: no tab staff found by the layout finder, sending the whole image`);
   const sys = found ?? {
     bbox: { x: 0, y: 0, w: png.width, h: png.height },

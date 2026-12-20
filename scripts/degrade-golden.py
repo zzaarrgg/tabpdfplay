@@ -49,15 +49,16 @@ def jpeg(im: Image.Image, q: int) -> Image.Image:
 
 STYLES = {"lowres": lowres, "scan": scan}
 
-for style, fn in STYLES.items():
-    rng = random.Random(7)
-    (SAMPLES / style).mkdir(exist_ok=True)
-    (SAMPLES / f"golden-{style}").mkdir(exist_ok=True)
-    for gfile in sorted((SAMPLES / "golden").glob("*.json")):
-        g = json.loads(gfile.read_text())
-        src = SAMPLES / g["image"]
-        out = SAMPLES / style / src.name
-        fn(Image.open(src).convert("RGB"), rng).save(out)
-        g["image"] = f"{style}/{src.name}"
-        (SAMPLES / f"golden-{style}" / gfile.name).write_text(json.dumps(g, indent=2))
-    print(style, "done")
+if __name__ == "__main__":
+    for style, fn in STYLES.items():
+        rng = random.Random(7)
+        (SAMPLES / style).mkdir(exist_ok=True)
+        (SAMPLES / f"golden-{style}").mkdir(exist_ok=True)
+        for gfile in sorted((SAMPLES / "golden").glob("*.json")):
+            g = json.loads(gfile.read_text())
+            src = SAMPLES / g["image"]
+            out = SAMPLES / style / src.name
+            fn(Image.open(src).convert("RGB"), rng).save(out)
+            g["image"] = f"{style}/{src.name}"
+            (SAMPLES / f"golden-{style}" / gfile.name).write_text(json.dumps(g, indent=2))
+        print(style, "done")

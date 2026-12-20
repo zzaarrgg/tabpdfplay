@@ -141,7 +141,6 @@ export function classify(
   lum: Uint8Array,
   width: number,
   allowed: string = '0123456789()X',
-  extra: Template[] = [],
 ): GlyphGuess {
   const w = cw(c);
   const h = ch(c);
@@ -149,7 +148,7 @@ export function classify(
   const aspect = w / h;
   const nHoles = holes(c, labels, width);
   const best = new Map<string, number>();
-  for (const t of [...TEMPLATES, ...extra]) {
+  for (const t of TEMPLATES) {
     if (!allowed.includes(t.glyph)) continue;
     let dot = 0;
     for (let i = 0; i < vec.length; i++) dot += vec[i] * t.vec[i];
@@ -196,25 +195,4 @@ export function glyphVector(c: Component, labels: Int32Array, lum: Uint8Array, w
       return labels[p] === c.id ? 1 - lum[p] / 255 : 0;
     }),
   );
-}
-
-/** One template per glyph from the image's own confident readings (their mean). */
-export function pageTemplates(
-  found: { glyph: string; c: Component }[],
-  labels: Int32Array,
-  lum: Uint8Array,
-  width: number,
-): Template[] {
-  const by = new Map<string, { sum: Float32Array; aspect: number; n: number }>();
-  for (const { glyph, c } of found) {
-    const v = glyphVector(c, labels, lum, width);
-    const e = by.get(glyph) ?? { sum: new Float32Array(v.length), aspect: 0, n: 0 };
-    for (let i = 0; i < v.length; i++) e.sum[i] += v[i];
-    e.aspect += cw(c) / ch(c);
-    e.n++;
-    by.set(glyph, e);
-  }
-  return [...by.entries()]
-    .filter(([, e]) => e.n >= 3)
-    .map(([glyph, e]) => ({ glyph, aspect: e.aspect / e.n, vec: centre(e.sum) }));
 }

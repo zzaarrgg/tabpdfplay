@@ -1,5 +1,5 @@
 import type { Page } from './loadFile';
-import { detectLayout, type Rect, type StaffSystem } from '@tabpdfplay/shared';
+import { findTab, type Rect, type StaffSystem } from '@tabpdfplay/shared';
 
 /** A detected system, tagged with where it lives in the document. */
 export interface SystemRef extends StaffSystem {
@@ -22,8 +22,12 @@ export function analysePages(pages: Page[], start = { system: 0, bar: 0, source:
   let bar = start.bar;
   for (const page of pages) {
     const { canvas } = page;
-    const img = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
-    for (const s of detectLayout(img)) {
+    const ctx = canvas.getContext('2d')!;
+    const drawn = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const { img, systems } = findTab(drawn);
+    // A scan that had to be cleaned first: its lines are where they are on the clean copy.
+    if (img !== drawn) ctx.putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
+    for (const s of systems) {
       const barIds = s.bars.map((_, i) => `${start.source}:${bar - start.bar + i}`);
       out.push({ ...s, page: page.index, index: start.system + out.length, firstBar: bar, barIds });
       bar += s.bars.length;

@@ -21,7 +21,8 @@
  */
 import type { Pixels, StaffSystem } from '../layout.ts';
 import type { WireSystem } from '../wire.ts';
-import { DARK, ch, classify, components, cw, cx, cy, luminance, pageTemplates, type Component } from './glyphs.ts';
+import { DIGIT_CLASSES, readDigit } from './digitNet.ts';
+import { DARK, ch, classify, components, cw, cx, cy, luminance, type Component } from './glyphs.ts';
 
 /** Bars read with less confidence than this are flagged for checking. */
 export const LOW_CONFIDENCE = 0.7;
@@ -65,7 +66,8 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
 
   const lum = luminance(img);
   const mask = new Uint8Array(w * h);
-  for (let i = 0; i < w * h; i++) mask[i] = lum[i] < DARK ? 1 : 0;
+  // In the staff a little stricter: blur joins a fret to the brackets and arcs beside it.
+  for (let i = 0; i < w * h; i++) mask[i] = lum[i] < (i < Math.round(bottom + 0.1 * sp) * w ? DARK - 10 : DARK) ? 1 : 0;
 
   // Erase bar lines inside the staff so arcs crossing them stay separate glyphs.
   const barXs = [...new Set(layout.bars.flatMap((b) => [b.x0, b.x1]))];
@@ -117,6 +119,20 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
     for (let s = 1; s < 6; s++) if (Math.abs(lines[s] - y) < Math.abs(lines[best] - y)) best = s;
     return best;
   };
+
+  // Taking out a string can cut a blurred digit in two, above and below it: join such pieces.
+  for (const a of comps) {
+    const s = stringAt(cy(a));
+    if (ch(a) < 3 || ch(a) > 0.5 * sp || cw(a) > 0.8 * sp || a.y1 > lines[s] + 1 || a.y1 < lines[s] - 4) continue;
+    const b = comps.find(
+      (c) => c.y0 > a.y1 && c.y0 - a.y1 <= 6 && c.y0 >= lines[s] - 1 && ch(c) >= 3 && cw(c) < 0.8 * sp && c.y1 - a.y0 < 0.85 * sp
+        && Math.min(a.x1, c.x1) - Math.max(a.x0, c.x0) > 0.6 * Math.min(cw(a), cw(c)),
+    );
+    if (!b) continue;
+    for (let y = b.y0; y <= b.y1; y++) for (let x = b.x0; x <= b.x1; x++) if (labels[y * w + x] === b.id) labels[y * w + x] = a.id;
+    Object.assign(a, { x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y1: b.y1, area: a.area + b.area });
+    comps.splice(comps.indexOf(b), 1);
+  }
 
   // --- Glyphs inside the staff -------------------------------------------------------
   type Digit = { c: Component; s: number; d: number | 'x'; score: number };
@@ -175,13 +191,11 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
   );
   for (const r of word) rests.splice(rests.indexOf(r), 1);
 
-  // Classify digits twice: against the font templates, then also against this image's own
-  // confident digits, which adapts to the printed font (e.g. a 5 that looks like a 6).
-  const first = candidates.map(({ c, s }) => ({ c, s, g: classify(c, labels, lum, w, '0123456789X') }));
-  const page = pageTemplates(first.filter((d) => d.g.margin > 0.12).map((d) => ({ glyph: d.g.glyph, c: d.c })), labels, lum, w);
-  for (const { c, s, g: g0 } of first) {
-    const g = page.length ? classify(c, labels, lum, w, '0123456789X', page) : g0;
-    digits.push({ c, s, d: g.glyph === 'X' ? 'x' : Number(g.glyph), score: Math.min(1, g.score + g.margin) });
+  for (const { c, s } of candidates) {
+    const g = readDigit(lum, w, h, cx(c), cy(c), sp);
+    // It is a digit by its shape: what the network takes for another sign is only less sure.
+    const best = g.glyph === '/' ? g.p.indexOf(Math.max(...g.p.slice(0, 11))) : DIGIT_CLASSES.indexOf(g.glyph);
+    digits.push({ c, s, d: best === 10 ? 'x' : best, score: g.p[best] });
   }
 
   // Digits on one string that touch (within a small gap) form one number.
@@ -474,7 +488,8 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
       let y = y0;
       while (y <= zoneBottom && dark(x, y)) y++;
       if (y - y0 < 1.2 * sp) continue; // and be long
-      if (beats.some((b) => Math.abs(b.x - x) < 0.6 * sp)) continue;
+      // (the flag of a stem reaches further to its right)
+      if (beats.some((b) => b.x - x < 0.6 * sp && x - b.x < 0.95 * sp)) continue;
       if (barXs.some((bx) => Math.abs(bx - x) < 0.3 * sp)) continue;
       if (xs.length && x - xs[xs.length - 1] < 0.3 * sp) continue;
       xs.push(x);
@@ -512,7 +527,7 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
 
   function palmMuteSpans(): [number, number][] {
     const dashes = comps
-      .filter((c) => c.y1 < top - 0.3 * sp && c.y0 > top - 3 * sp && ch(c) <= Math.max(3, 0.2 * sp))
+      .filter((c) => c.y1 < top - 0.3 * sp && c.y0 > top - 3 * sp && ch(c) <= Math.max(3, 0.3 * sp) && cw(c) > ch(c))
       .filter((c) => cw(c) >= 0.15 * sp && cw(c) <= 0.7 * sp)
       .sort((a, b) => a.x0 - b.x0);
     const spans: [number, number][] = [];
