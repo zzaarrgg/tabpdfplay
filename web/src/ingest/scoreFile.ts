@@ -86,14 +86,12 @@ export function scoreToNotes(
     if (bar.voices.slice(1).some((v) => v.beats.some((b) => !b.isEmpty))) warnings.add('Only the first voice of each bar is used.');
 
     const beats = bar.voices[0].beats.filter((b) => !b.isEmpty);
-    if (beats.some((b) => b.graceType !== model.GraceType.None)) warnings.add('Grace notes are left out.');
-    const timed = beats.filter((b) => b.graceType === model.GraceType.None);
 
     return {
       number: i + 1,
       timeSignature,
       tempo: mb.tempoAutomations[0]?.value ?? null,
-      beats: timed.map((b, j) => toBeat(b, beatX?.(b) ?? (j + 0.5) / timed.length, warnings)),
+      beats: beats.map((b, j) => toBeat(b, beatX?.(b) ?? (j + 0.5) / beats.length, warnings)),
     };
   });
 
@@ -112,6 +110,7 @@ function toBeat(b: alphaTab.model.Beat, x: number, warnings: Set<string>): Beat 
     duration: duration as Duration,
     dots: Math.min(2, b.dots),
     tuplet: b.tupletNumerator > 1 ? { n: b.tupletNumerator, inSpaceOf: b.tupletDenominator } : null,
+    ...(b.graceType !== model.GraceType.None && notes.length ? { grace: true } : {}),
     rest: notes.length === 0,
     palmMute: b.isPalmMute || b.notes.some((n) => n.isPalmMute),
     letRing: b.isLetRing || b.notes.some((n) => n.isLetRing),

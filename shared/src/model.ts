@@ -26,6 +26,8 @@ export interface Beat {
   dots: number;
   /** e.g. triplet = { n: 3, inSpaceOf: 2 }. */
   tuplet: { n: number; inSpaceOf: number } | null;
+  /** A grace note, played just before the next beat: it takes no time in the bar. */
+  grace?: boolean;
   rest: boolean;
   palmMute: boolean;
   letRing: boolean;

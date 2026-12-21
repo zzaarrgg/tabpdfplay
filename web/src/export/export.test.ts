@@ -1,6 +1,6 @@
 import * as alphaTab from '@coderline/alphatab';
 import { describe, expect, it } from 'vitest';
-import { fromWire, WireSystem } from '@tabpdfplay/shared';
+import { fromWire, WireSystem, type Beat } from '@tabpdfplay/shared';
 import type { SystemRef } from '../ingest/analyse';
 import type { Score, ScoreBar } from '../model/score';
 import { SAMPLE_BARS } from '../testing/sampleBars';
@@ -47,6 +47,32 @@ function theirs(at: alphaTab.model.Score): string[][] {
 
 const load = (data: Uint8Array) => alphaTab.importer.ScoreLoader.loadScoreFromBytes(data, new alphaTab.Settings());
 
+describe('grace notes', () => {
+  const beats = ['0.05 g8 3:5', '0.1 4 3:7', '0.3 g8 2:5h', '0.4 8t3 2:8', '0.5 8t3 2:5', '0.6 8t3 3:7', '0.8 2 3:5'];
+  const bars = fromWire({ bars: [1, 2].map((number) => ({ number, time: number === 1 ? '4/4' : null, tempo: null, beats })) }).system.bars;
+  const score: Score = {
+    tempo: 120,
+    bars: bars.map((bar, index) => ({ index, system: 0, page: 0, x0: 0, x1: 100, bar, timeSignature: [4, 4] as [number, number], problem: null })),
+  };
+
+  it('keep their place and length through Guitar Pro and MusicXML', () => {
+    for (const data of [toGuitarPro(score), new TextEncoder().encode(toMusicXml(score))]) {
+      const back = scoreToNotes(load(data), 0);
+      expect(back.warnings).toEqual([]);
+      expect(back.bars.map((b) => b.beats.map((x) => `${x.grace ? 'g' : ''}${x.duration} ${x.notes.map((n) => `${n.string}:${n.fret}`)}`))).toEqual(
+        bars.map((b) => b.beats.map((x) => `${x.grace ? 'g' : ''}${x.duration} ${x.notes.map((n) => `${n.string}:${n.fret}`)}`)),
+      );
+    }
+  });
+
+  it('take no time from the bar', () => {
+    const at = load(toGuitarPro(score));
+    const starts = at.tracks[0].staves[0].bars[1].voices[0].beats.filter((b) => b.graceType === alphaTab.model.GraceType.None).map((b) => Math.round(b.playbackStart));
+    expect(starts).toEqual([0, 960, 1280, 1600, 1920]);
+    expect(at.masterBars.map((m) => m.start)).toEqual([0, 3840]);
+  });
+});
+
 describe('Guitar Pro export', () => {
   it('re-imports with the same notes, rhythm, tempo and time signatures', () => {
     const score = sampleScore();
@@ -70,6 +96,64 @@ describe('Guitar Pro export', () => {
     expect(notes.some((n) => n.isTieDestination)).toBe(true);
     expect(notes.some((n) => n.isLetRing)).toBe(true);
     expect(notes.some((n) => n.isPalmMute)).toBe(true);
+  });
+
+  it('keeps every hammer-on and pull-off on its own note, also over a bar line and in a chord', () => {
+    const bars = fromWire({
+      bars: [
+        { number: 1, time: '4/4', tempo: null, beats: ['0.1 4 3:5h', '0.3 4 3:7h', '0.5 4 3:5', '0.7 4 2:8h'] },
+        { number: 2, time: null, tempo: null, beats: ['0.1 4 2:5', '0.3 4 2:7h 3:7h', '0.5 2 2:5 3:5'] },
+      ],
+    }).system.bars;
+    const score: Score = {
+      tempo: 120,
+      bars: bars.map((bar, index) => ({ index, system: 0, page: 0, x0: 0, x1: 100, bar, timeSignature: [4, 4] as [number, number], problem: null })),
+    };
+    const legato = (bs: { beats: Beat[] }[]) => bs.map((b) => b.beats.map((x) => x.notes.filter((n) => n.legato).map((n) => n.string).sort()));
+    expect(legato(bars)).toEqual([[[3], [3], [], [2]], [[], [2, 3], []]]);
+    expect(legato(scoreToNotes(load(toGuitarPro(score)), 0).bars)).toEqual(legato(bars));
+  });
+
+  it('keeps slides on their own notes in .gp and MusicXML, also over a bar line, in a chord and from a held note', () => {
+    const bars = fromWire({
+      bars: [
+        { number: 1, time: '4/4', tempo: null, beats: ['0.1 4 3:5s', '0.3 4 3:7o', '0.5 4 2:8i', '0.7 4 4:9s 5:7s'] },
+        { number: 2, time: null, tempo: null, beats: ['0.1 4 4:11 5:9', '0.3 4 3:7', '0.5 4 3:7ts', '0.7 4 3:5'] },
+      ],
+    }).system.bars;
+    const score: Score = {
+      tempo: 120,
+      bars: bars.map((bar, index) => ({ index, system: 0, page: 0, x0: 0, x1: 100, bar, timeSignature: [4, 4] as [number, number], problem: null })),
+    };
+    const slides = (bs: { beats: Beat[] }[]) => bs.map((b) => b.beats.map((x) => x.notes.filter((n) => n.slide !== 'none').map((n) => `${n.string}${n.slide}`).sort()));
+    expect(slides(bars)).toEqual([[['3toNext'], ['3outDown'], ['2inBelow'], ['4toNext', '5toNext']], [[], [], ['3toNext'], []]]);
+    expect(slides(scoreToNotes(load(toGuitarPro(score)), 0).bars)).toEqual(slides(bars));
+
+    const xml = toMusicXml(score, { title: 'Slides' });
+    expect(xml.match(/<slide type="start"/g)).toHaveLength(4);
+    expect(xml.match(/<slide type="stop"/g)).toHaveLength(4);
+    expect(xml).toContain('slide in from below');
+    expect(xml).toContain('slide out down');
+  });
+
+  it('keeps bends by size and release in .gp and MusicXML, also held on, over a bar line and in a chord', () => {
+    const bars = fromWire({
+      bars: [
+        { number: 1, time: '4/4', tempo: null, beats: ['0.1 4 3:7b2', '0.3 4 3:7t', '0.5 4 2:8b1r', '0.7 4 1:12b3 2:12b0.5'] },
+        { number: 2, time: null, tempo: null, beats: ['0.1 4 2:10b2r', '0.3 4 2:10t', '0.5 4 2:8', '0.7 4 5:3b0.5'] },
+      ],
+    }).system.bars;
+    const score: Score = {
+      tempo: 120,
+      bars: bars.map((bar, index) => ({ index, system: 0, page: 0, x0: 0, x1: 100, bar, timeSignature: [4, 4] as [number, number], problem: null })),
+    };
+    const bends = (bs: { beats: Beat[] }[]) => bs.map((b) => b.beats.map((x) => x.notes.filter((n) => n.bend && !n.tie).map((n) => `${n.string}b${n.bend!.semitones}${n.bend!.release ? 'r' : ''}`).sort()));
+    expect(bends(bars)).toEqual([[['3b2'], [], ['2b1r'], ['1b3', '2b0.5']], [['2b2r'], [], [], ['5b0.5']]]);
+    expect(bends(scoreToNotes(load(toGuitarPro(score)), 0).bars)).toEqual(bends(bars));
+
+    const xml = toMusicXml(score, { title: 'Bends' });
+    for (const size of ['2', '1', '3', '0.5']) expect(xml).toContain(`<bend-alter>${size}</bend-alter>`);
+    expect(xml.match(/<release\/>/g)).toHaveLength(2);
   });
 });
 

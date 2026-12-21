@@ -93,6 +93,7 @@ export function toAlphaTab(score: OurScore, opts: BuildOptions = {}): alphaTab.m
       const beat = new model.Beat();
       beat.duration = b.duration as alphaTab.model.Duration;
       beat.dots = b.dots;
+      if (b.grace) beat.graceType = model.GraceType.BeforeBeat;
       if (b.tuplet) {
         beat.tupletNumerator = b.tuplet.n;
         beat.tupletDenominator = b.tuplet.inSpaceOf;

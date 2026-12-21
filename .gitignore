@@ -19,3 +19,6 @@ samples/
 
 # Saved projects hold the files added to them
 *.tabplay.json
+
+# Logs and other output of the scripts
+scripts/out/
