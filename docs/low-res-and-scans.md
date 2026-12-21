@@ -40,11 +40,15 @@ the hardest are missing. Paranoid's were mostly read by eye, and are the fairer 
 
 | | 11 songs before | after | Paranoid before | after |
 |---|---|---|---|---|
-| As it is | 1216 | 1207 | 100 | 99 |
+| As it is | 1216 | 1207, 1216 with the fix below | 100 | 99 |
 | Low-res | 0 (no tab found) | 1089 | 0 | 82 |
 | Scan-like | 0 (no tab found) | 1201 | 0 | 92 |
 
-- Clean pages lost 9 of 1216 beats (0.7%). Not looked into, so as not to tune on the held-out songs.
+- Clean pages lost 9 of 1216 beats (0.7%). The cause, found on the tuning songs: where a legato arc ends just above
+  the 1 of a 10, the network reads a 7, and 7 and 0 became two notes. Now a digit touching the next one on its
+  string is read as a 1 or 2 (if the network gives that at least 5%). Clean pages of 34 other magazine songs:
+  4528 -> 4554 beats, no line worse; Breaking the Law and the held-out low-res (1089) and scan-like (1201)
+  results unchanged; held-out clean pages back to 1216 (run once, 2026-12-21).
 - Low-res still misses 5 of 85 tab lines.
 - Many other beats differ because the magazine and the Guitar Pro file do.
 - Cleaned pages have frets in clean type, and Paranoid's were set by the cleaner's network, which had seen
