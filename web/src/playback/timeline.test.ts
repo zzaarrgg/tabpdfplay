@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fromWire, type WireSystem } from '@tabpdfplay/shared';
 import type { Score, ScoreBar } from '../model/score';
-import { buildTimeline, cursorAt, tickAtClick, ticksPerMs } from './timeline';
+import { barStartNear, buildTimeline, cursorAt, tickAtClick, ticksPerMs } from './timeline';
 import { barStartTicks, toAlphaTab } from './toAlphaTab';
 
 /** Bars 100px wide laid side by side; null = unparsed. */
@@ -79,5 +79,21 @@ describe('ticksPerMs', () => {
     expect(ticksPerMs(t, 0, 1)).toBeCloseTo((960 * 120) / 60000);
     expect(ticksPerMs(t, 8000, 1)).toBeCloseTo((960 * 60) / 60000);
     expect(ticksPerMs(t, 0, 0.5)).toBeCloseTo((960 * 60) / 60000);
+  });
+});
+
+describe('barStartNear', () => {
+  const t = buildTimeline(
+    score([{ number: 1, time: '4/4', tempo: null, beats: ['0.1 16 1:0', '0.2 8. 1:1', '0.3 8t3 1:2', '0.4 8t3 1:3', '0.5 8t3 1:4', '0.7 2 1:5'] }, { number: 2, time: null, tempo: null, beats: ['0.1 1 1:0'] }]),
+  );
+  it('finds the note under the cursor, or nearest it, sixteenths included', () => {
+    expect(barStartNear(t, 240)).toMatchObject({ tick: 240, allowed: true });
+    expect(barStartNear(t, 300)).toMatchObject({ tick: 240, allowed: true });
+    expect(barStartNear(t, 3700)).toMatchObject({ tick: 3840, bar: { index: 1 }, allowed: true });
+  });
+  it('says when that is inside a triplet', () => {
+    expect(barStartNear(t, 960)).toMatchObject({ tick: 960, allowed: true });
+    expect(barStartNear(t, 1280)).toMatchObject({ tick: 1280, allowed: false });
+    expect(barStartNear(t, 1600)).toMatchObject({ tick: 1600, allowed: false });
   });
 });

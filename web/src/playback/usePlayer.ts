@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as alphaTab from '@coderline/alphatab';
 import type { Score } from '../model/score';
-import { barAtTick, barStartTicks, DEFAULT_PROGRAM, toAlphaTab } from './toAlphaTab';
+import { applyVelocities, barAtTick, barStartTicks, DEFAULT_PROGRAM, toAlphaTab } from './toAlphaTab';
 import { getMusicFontFamily } from '../ingest/scoreFile';
 import { playableTime, tickToTime, timeToTick, type SyncMap } from './recordingSync';
 
@@ -28,8 +28,10 @@ export type Hear = 'tab' | 'recording';
 export interface PlayerOptions {
   media?: RecordingMedia;
   hear?: Hear;
-  /** Loop this many bars from where the loop was turned on; 0 = no loop. */
+  /** Loop this many bars, from where the loop was turned on or last moved to (playLoopFrom); 0 = no loop. */
   loopBars?: number;
+  /** Play notes of recordings as loud as they were heard. */
+  velocity?: boolean;
 }
 
 export interface PlayerState {
@@ -57,8 +59,15 @@ export interface PlayerControls {
   nextBar(): void;
   seekBar(index: number): void;
   seekTick(tick: number): void;
+  /** While looping, loop the same number of bars from this one instead, and play from its start. */
+  playLoopFrom(bar: number): void;
   /** Play a single beat (for checking an edit by ear). */
   playBeat(bar: number, beat: number): void;
+  /** Seconds into the recording for a tick, or null outside the recording's bars. */
+  recordingTime(tick: number): number | null;
+  /** Stop playing, and play the recording from `from` to `to` seconds (to compare a
+   *  beat or bar with what was heard), at the speed set. */
+  playRecordingSpan(from: number, to: number): void;
 }
 
 /** Live playback position, updated outside React so a cursor can animate every frame. */
@@ -96,9 +105,18 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
   const recordingMode = opts.hear === 'recording' && !!media;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const apiRef = useRef<alphaTab.AlphaTabApi | null>(null);
+  /** The score last given to the player. */
+  const loadedRef = useRef<alphaTab.model.Score | null>(null);
   const startsRef = useRef<number[]>([]);
   const endsRef = useRef<number[]>([]);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const spanRef = useRef<HTMLAudioElement | null>(null);
+  const spanFrame = useRef(0);
+  /** Stop a stretch of the recording playing (playRecordingSpan). */
+  const stopSpan = useCallback(() => {
+    cancelAnimationFrame(spanFrame.current);
+    spanRef.current?.pause();
+  }, []);
   const modeRef = useRef(recordingMode);
   modeRef.current = recordingMode;
   const syncRef = useRef<SyncMap | null>(null);
@@ -166,21 +184,29 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
     });
     api.playerPositionChanged.on((e) => {
       if (modeRef.current || stale(e.currentTick)) return;
-      Object.assign(live, { tick: e.currentTick, at: performance.now() });
-      const bar = barAtTick(startsRef.current, e.currentTick);
+      // At the end of a loop the last report can be the start of the bar after it.
+      const loop = loopRef.current;
+      const tick = loop && live.playing && e.currentTick >= loop.end ? loop.end - 1 : e.currentTick;
+      Object.assign(live, { tick, at: performance.now() });
+      const bar = barAtTick(startsRef.current, tick);
       // Only re-render React when what the transport shows changes (bar or whole second).
       setState((s) =>
         s.bar === bar && Math.floor(s.timeMs / 1000) === Math.floor(e.currentTime / 1000) && s.endMs === e.endTime
           ? s
-          : { ...s, timeMs: e.currentTime, endMs: e.endTime, tick: e.currentTick, bar },
+          : { ...s, timeMs: e.currentTime, endMs: e.endTime, tick, bar },
       );
     });
     api.playerFinished.on(() => {
-      if (modeRef.current) return;
+      // Also reported each time round a loop, which carries on playing.
+      if (modeRef.current || api.isLooping) return;
       live.playing = false;
       setState((s) => ({ ...s, playing: false }));
     });
     api.error.on((e) => setState((s) => ({ ...s, error: e.message })));
+    // Notes of recordings at the velocity they were heard, when asked (toAlphaTab).
+    api.midiLoad.on((file) => {
+      if (loadedRef.current) applyVelocities(loadedRef.current, file);
+    });
 
     return () => {
       api.destroy();
@@ -189,19 +215,32 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
     };
   }, []);
 
+  const currentTick = useCallback(() => (modeRef.current ? liveRef.current.tick : (apiRef.current?.tickPosition ?? 0)), []);
+
   // Rebuild alphaTab's score when ours changes (e.g. more lines parsed), keeping position.
-  const atScore = useMemo(() => (score.bars.length ? toAlphaTab(score, { program }) : null), [score, program]);
+  const velocity = !!opts.velocity;
+  const atScore = useMemo(() => (score.bars.length ? toAlphaTab(score, { program, velocity }) : null), [score, program, velocity]);
   useEffect(() => {
     const api = apiRef.current;
     if (!api || !atScore) return;
     // Until the player has been put back where it was, its position reports are ignored
     // (see `restoringRef`).
-    const keepTick = restoringRef.current?.tick ?? api.tickPosition;
+    let keepTick = restoringRef.current?.tick ?? currentTick();
     // Carry on playing after an edit made while playing.
     const wasPlaying = !modeRef.current && api.playerState === alphaTab.synth.PlayerState.Playing;
     startsRef.current = barStartTicks(atScore);
     endsRef.current = atScore.masterBars.map((mb) => mb.start + mb.calculateDuration());
+    // When the recording's bars were re-divided (bar starts tapped, bars deleted), stay at
+    // the same moment of the recording rather than the same tick.
+    const old = syncRef.current;
+    if (old && media && old.bars !== media.bars && keepTick >= old.starts[old.firstBar]) {
+      const sync = { firstBar: media.firstBar, bars: media.bars, starts: startsRef.current, ends: endsRef.current };
+      const t = tickToTime(old, keepTick);
+      keepTick = timeToTick(sync, playableTime(sync, t) ?? t);
+    }
     const tick = Math.min(keepTick, endsRef.current[endsRef.current.length - 1] ?? 0);
+    // With the recording playing, its own time sets the position.
+    if (!modeRef.current || !liveRef.current.playing) Object.assign(liveRef.current, { tick, at: performance.now() });
     restoringRef.current = { tick, sent: false, until: performance.now() + RELOAD_MS };
     setState((s) => ({ ...s, barCount: atScore.masterBars.length, bar: barAtTick(startsRef.current, tick) }));
     let timer = 0;
@@ -218,6 +257,7 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
       }, 0);
     };
     api.midiLoaded.on(restore);
+    loadedRef.current = atScore;
     api.renderScore(atScore, [0]);
     return () => {
       api.midiLoaded.off(restore);
@@ -234,7 +274,12 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
     if (audioRef.current) audioRef.current.playbackRate = Math.min(4, Math.max(0.25, speed));
     const live = liveRef.current;
     // Re-anchor the estimate so the cursor doesn't jump when the speed changes mid-play.
-    if (live.playing && apiRef.current && !recordingMode) Object.assign(live, { tick: apiRef.current.tickPosition, at: performance.now() });
+    // Only while the tab itself plays: just after switching from the recording, the synth
+    // is still where it was paused, and the switch below sets the position.
+    const api = apiRef.current;
+    if (live.playing && api && !recordingMode && api.playerState === alphaTab.synth.PlayerState.Playing) {
+      Object.assign(live, { tick: api.tickPosition, at: performance.now() });
+    }
     // In recording mode the position is read from the audio every frame: no estimate.
     live.speed = recordingMode ? 0 : speed;
   }, [bpm, score.tempo, recordingMode]);
@@ -247,25 +292,23 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
     const url = URL.createObjectURL(media.file);
     audio.src = url;
     audioRef.current = audio;
+    // A second one for playing a stretch of it (playRecordingSpan), apart from the player.
+    const span = new Audio();
+    span.preload = 'auto';
+    span.src = url;
+    spanRef.current = span;
     return () => {
       audio.pause();
+      span.pause();
       URL.revokeObjectURL(url);
       if (audioRef.current === audio) audioRef.current = null;
+      if (spanRef.current === span) spanRef.current = null;
     };
   }, [media?.file]);
   useEffect(() => {
     syncRef.current =
       media && atScore ? { firstBar: media.firstBar, bars: media.bars, starts: startsRef.current, ends: endsRef.current } : null;
   }, [media, atScore]);
-
-  // Switching what's heard stops playback, keeping the position.
-  useEffect(() => {
-    apiRef.current?.pause();
-    audioRef.current?.pause();
-    const live = liveRef.current;
-    live.playing = false;
-    setState((s) => ({ ...s, playing: false }));
-  }, [recordingMode]);
 
   // Playing the recording: follow its time every frame.
   const frameRef = useRef(0);
@@ -310,8 +353,6 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
   }, []);
   useEffect(() => () => cancelAnimationFrame(frameRef.current), []);
 
-  const currentTick = useCallback(() => (modeRef.current ? liveRef.current.tick : (apiRef.current?.tickPosition ?? 0)), []);
-
   const seekTick = useCallback((tick: number) => {
     const api = apiRef.current;
     if (!api) return;
@@ -329,7 +370,28 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
     } else setState((s) => ({ ...s, tick, bar: barAtTick(startsRef.current, tick) }));
   }, []);
 
-  // Looping: `loopBars` bars from the bar under the position when it's turned on.
+  // Looping: `loopBars` bars from the bar under the position when it's turned on, or from
+  // the bar it is moved to.
+  const loopFrom = useCallback(
+    (from: number) => {
+      const api = apiRef.current;
+      const starts = startsRef.current;
+      if (!loopBars || starts[from] === undefined) return;
+      const to = Math.min(starts.length - 1, from + loopBars - 1);
+      const range = { start: starts[from], end: endsRef.current[to] };
+      loopRef.current = range;
+      if (api) {
+        const r = new alphaTab.synth.PlaybackRange();
+        r.startTick = range.start;
+        r.endTick = range.end;
+        api.playbackRange = r;
+        api.isLooping = true;
+      }
+      setState((s) => ({ ...s, loop: { from, to } }));
+      seekTick(range.start);
+    },
+    [loopBars, seekTick],
+  );
   useEffect(() => {
     const api = apiRef.current;
     const starts = startsRef.current;
@@ -342,46 +404,60 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
       setState((s) => ({ ...s, loop: null }));
       return;
     }
-    const from = barAtTick(starts, currentTick());
-    const to = Math.min(starts.length - 1, from + loopBars - 1);
-    const range = { start: starts[from], end: endsRef.current[to] };
-    loopRef.current = range;
-    if (api) {
-      const r = new alphaTab.synth.PlaybackRange();
-      r.startTick = range.start;
-      r.endTick = range.end;
-      api.playbackRange = r;
-      api.isLooping = true;
-    }
-    setState((s) => ({ ...s, loop: { from, to } }));
-    seekTick(range.start);
-  }, [loopBars, atScore, currentTick, seekTick]);
+    loopFrom(barAtTick(starts, currentTick()));
+  }, [loopBars, atScore, currentTick, loopFrom]);
+
+  /** Play the recording from the position, or from the loop's start if that is outside it. */
+  const playRecording = useCallback(() => {
+    const audio = audioRef.current;
+    const sync = syncRef.current;
+    if (!audio || !sync) return;
+    const loop = loopRef.current;
+    let tick = liveRef.current.tick;
+    if (loop && (tick < loop.start || tick >= loop.end)) tick = loop.start;
+    audio.currentTime = tickToTime(sync, tick);
+    audio
+      .play()
+      .then(() => {
+        cancelAnimationFrame(frameRef.current);
+        frameRef.current = requestAnimationFrame(followRecording);
+      })
+      .catch((e: unknown) => setState((s) => ({ ...s, error: `The recording could not be played: ${e instanceof Error ? e.message : String(e)}` })));
+  }, [followRecording]);
+
+  // Switching what's heard while playing carries on from the same place in the other (to
+  // compare the tab with the recording by ear); while paused it keeps the position.
+  useEffect(() => {
+    const api = apiRef.current;
+    const audio = audioRef.current;
+    const live = liveRef.current;
+    // Where the one switched from was: the synth's own position, or the recording's own
+    // time. (modeRef already says the new mode.)
+    const sync = syncRef.current;
+    const tick = recordingMode ? (api?.tickPosition ?? live.tick) : audio && sync ? timeToTick(sync, audio.currentTime) : live.tick;
+    const carryOn = live.playing;
+    cancelAnimationFrame(frameRef.current);
+    api?.pause();
+    audio?.pause();
+    live.playing = false;
+    setState((s) => ({ ...s, playing: false }));
+    if (!carryOn) return;
+    seekTick(tick);
+    if (recordingMode) playRecording();
+    else api?.play();
+  }, [recordingMode, seekTick, playRecording]);
 
   const controls: PlayerControls = useMemo(
     () => ({
       playPause: () => {
+        stopSpan();
         if (!modeRef.current) {
           apiRef.current?.playPause();
           return;
         }
         const audio = audioRef.current;
-        const sync = syncRef.current;
-        if (!audio || !sync) return;
-        if (!audio.paused) {
-          audio.pause();
-          return;
-        }
-        const loop = loopRef.current;
-        let tick = liveRef.current.tick;
-        if (loop && (tick < loop.start || tick >= loop.end)) tick = loop.start;
-        audio.currentTime = tickToTime(sync, tick);
-        audio
-          .play()
-          .then(() => {
-            cancelAnimationFrame(frameRef.current);
-            frameRef.current = requestAnimationFrame(followRecording);
-          })
-          .catch((e: unknown) => setState((s) => ({ ...s, error: `The recording could not be played: ${e instanceof Error ? e.message : String(e)}` })));
+        if (audio && !audio.paused) audio.pause();
+        else playRecording();
       },
       toStart: () => seekTick(0),
       toEnd: () => {
@@ -408,12 +484,45 @@ export function usePlayer(score: Score, bpm: number, program: number = DEFAULT_P
       },
       seekBar: (index: number) => seekTick(startsRef.current[index] ?? 0),
       seekTick,
+      playLoopFrom: (bar: number) => {
+        loopFrom(bar);
+        if (!modeRef.current) apiRef.current?.play(); // does nothing if already playing
+        else if (audioRef.current?.paused) playRecording();
+      },
       playBeat: (bar: number, beat: number) => {
+        stopSpan();
         const b = atScore?.tracks[0]?.staves[0]?.bars[bar]?.voices[0]?.beats[beat];
         if (b && apiRef.current) apiRef.current.playBeat(b);
       },
+      recordingTime: (tick: number) => {
+        const sync = syncRef.current;
+        if (!sync) return null;
+        const last = Math.min(sync.starts.length, sync.firstBar + sync.bars.length) - 1;
+        return tick < sync.starts[sync.firstBar] || tick >= sync.ends[last] ? null : tickToTime(sync, tick);
+      },
+      playRecordingSpan: (from: number, to: number) => {
+        const span = spanRef.current;
+        if (!span) return;
+        stopSpan();
+        cancelAnimationFrame(frameRef.current);
+        apiRef.current?.pause();
+        audioRef.current?.pause();
+        liveRef.current.playing = false;
+        setState((s) => ({ ...s, playing: false }));
+        span.playbackRate = audioRef.current?.playbackRate ?? 1;
+        span.currentTime = from;
+        const watch = () => {
+          if (span.paused) return;
+          if (span.currentTime >= to) span.pause();
+          else spanFrame.current = requestAnimationFrame(watch);
+        };
+        span
+          .play()
+          .then(watch)
+          .catch((e: unknown) => setState((s) => ({ ...s, error: `The recording could not be played: ${e instanceof Error ? e.message : String(e)}` })));
+      },
     }),
-    [seekTick, score.tempo, atScore, currentTick, followRecording],
+    [seekTick, loopFrom, score.tempo, atScore, currentTick, playRecording, stopSpan],
   );
 
   return { state, controls, live: liveRef };

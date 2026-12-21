@@ -26,6 +26,10 @@ export interface ScoreBar {
   section?: string;
   /** This bar starts a new page (recordings and score files). */
   pageBreak?: boolean;
+  /** This bar starts a new line, set by the user (recordings and score files). */
+  lineBreak?: boolean;
+  /** The user tapped this bar's first beat (recordings). */
+  tapped?: boolean;
 }
 
 export interface Score {
@@ -38,6 +42,12 @@ export interface Score {
 
 const DEFAULT_TIME: [number, number] = [4, 4];
 const DEFAULT_TEMPO = 120;
+
+/** The time signature in effect in each bar: each one given carries on to the bars after it. */
+export function carryTimes(bars: (Bar | null)[]): [number, number][] {
+  let ts = DEFAULT_TIME;
+  return bars.map((b) => (ts = b?.timeSignature ?? ts));
+}
 
 /** Join per-system parse results into one document-wide list of bars, carrying the time
  *  signature across systems and flagging bars whose rhythm doesn't fill it. */

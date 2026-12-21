@@ -1,7 +1,7 @@
 import * as alphaTab from '@coderline/alphatab';
 import { describe, expect, it } from 'vitest';
-import { arrange, formatBeat, type Detection } from '@tabpdfplay/shared';
-import { addCut, barAnchor, isMediaFile, transcriptionToScore, type SavedTranscription } from './mediaFile';
+import { arrange, formatBeat, parseBeat, type Detection } from '@tabpdfplay/shared';
+import { addBarStart, addTaps, removeBarStart, settleTaps, addCut, barAnchor, isMediaFile, transcriptionToScore, type SavedTranscription } from './mediaFile';
 import { readScoreFile, scoreToNotes } from './scoreFile';
 import { decodeProject, encodeProject } from '../state/project';
 import { STANDARD_TUNING } from '../model/tuning';
@@ -49,6 +49,19 @@ describe('audio and video sources', () => {
     expect(bar1.slice(0, 3)).toEqual(['4 5:0', '4 4:2', '4 3:2']);
     expect(['4 2:1', '4 3:5']).toContain(bar1[3]);
     expect(bar2.at(-1)).toMatch(/^2 .*1:0 2:0 3:1 4:2 5:2 6:0$/);
+  });
+
+  it('writes edited bars in place of those transcribed, as often as asked', () => {
+    const { score, scoreWith } = transcriptionToScore(transcription, 'Test');
+    const read = scoreToNotes(score, 0).bars;
+    const edited = { ...read[0], timeSignature: [3, 4] as [number, number], tempo: 80, beats: ['0.2 4 5:0', '0.5 2 4:7'].map(parseBeat) };
+    const now = scoreToNotes(scoreWith([edited]), 0).bars;
+    expect(rhythmAndNotes(now)).toEqual([['4 5:0', '2 4:7'], rhythmAndNotes(read)[1]]);
+    expect([now[0].timeSignature, now[0].tempo]).toEqual([[3, 4], 80]);
+    // Like any time signature, it carries on to the bars after.
+    expect(scoreWith([edited]).masterBars[1].timeSignatureNumerator).toBe(3);
+    // Those transcribed are still there to go back to.
+    expect(scoreToNotes(scoreWith([]), 0).bars).toEqual(read);
   });
 
   it('exports to Guitar Pro and reads back the same notes', () => {
@@ -110,6 +123,17 @@ describe('audio and video sources', () => {
     expect(back.transcriptions?.[1]?.keepAllNotes).toBeUndefined();
   });
 
+  it("leaves the guitar detector's notes as heard, and keeps which detector it was in projects", async () => {
+    const heard: SavedTranscription = {
+      ...transcription,
+      detection: { ...transcription.detection, detector: 'guitar', notes: transcription.detection.notes.map(({ start, end, pitch, velocity }) => ({ start, end, pitch, velocity })) },
+    };
+    expect(transcriptionToScore(heard, 'x').warnings).toEqual([]);
+    const file = new File([new Uint8Array([1])], 'song.m4a');
+    const json = await encodeProject({ files: [file], transcriptions: [heard], results: [], edits: {} });
+    expect(decodeProject(json).transcriptions?.[0]).toEqual(heard);
+  });
+
   it('ignores a damaged transcription in a project rather than failing', async () => {
     const audio = new File([new Uint8Array([1])], 'take.m4a', { type: 'audio/mp4' });
     const body = JSON.parse(await encodeProject({ files: [audio], transcriptions: [transcription], results: [], edits: {} }));
@@ -163,21 +187,106 @@ describe('audio and video sources', () => {
       const t = threeBars();
       const { timing } = transcriptionToScore(t, 'x');
       const marked = transcriptionToScore(
-        { ...t, sections: [{ at: barAnchor(timing.bars[0]), title: 'Intro' }, { at: barAnchor(timing.bars[2]), title: 'B' }], pageBreaks: [barAnchor(timing.bars[2])] },
+        { ...t, sections: [{ at: barAnchor(timing.bars[0]), title: 'Intro' }, { at: barAnchor(timing.bars[2]), title: 'B' }], pageBreaks: [barAnchor(timing.bars[2])], lineBreaks: [barAnchor(timing.bars[1])] },
         'x',
       );
-      expect(marked.marks).toEqual([{ section: 'Intro' }, {}, { section: 'B', pageBreak: true }]);
+      expect(marked.marks).toEqual([{ section: 'Intro' }, { lineBreak: true }, { section: 'B', pageBreak: true }]);
       const mbs = marked.score.masterBars;
       expect(mbs[0].section?.text).toBe('Intro');
       expect(mbs[2].section?.text).toBe('B');
-      expect([...(marked.score.tracks[0].lineBreaks ?? [])]).toEqual([2]);
+      expect([...(marked.score.tracks[0].lineBreaks ?? [])]).toEqual([1, 2]);
       // Titles on a deleted bar move to the bar after it.
       const cut = transcriptionToScore({ ...t, cuts: [[timing.bars[1][0], timing.bars[1][4]]], sections: [{ at: barAnchor(timing.bars[1]), title: 'A' }] }, 'x');
       expect(cut.marks).toEqual([{}, { section: 'A' }]);
     });
 
+    it('puts bar lines where the user tapped, keeping deleted stretches and their edges', async () => {
+      const t = threeBars();
+      const plain = transcriptionToScore(t, 'x');
+      const beatOf = (b: number) => 0.5 + b * 0.6;
+      // Really 3 beats a bar.
+      const tapped: SavedTranscription = { ...t, barTaps: [[0, 3, 6, 9].map(beatOf)] };
+      const r = transcriptionToScore(tapped, 'x');
+      expect(r.timeSignature).toEqual([3, 4]);
+      expect(r.timing.bars.map((b) => b[0])).toEqual([0, 3, 6, 9].map((b) => expect.closeTo(beatOf(b), 2)));
+      expect(r.marks.every((m) => m.tapped)).toBe(true);
+      const strikes = (s: typeof r) => scoreToNotes(s.score, 0).bars.flatMap((b) => b.beats.flatMap((x) => x.notes.filter((n) => !n.tie).map((n) => `${n.string}:${n.fret}`)));
+      expect(strikes(r)).toEqual(strikes(plain));
+      // The second of the original bars deleted: what is left either side stays.
+      const cut = transcriptionToScore({ ...tapped, cuts: [[beatOf(4), beatOf(8)]] }, 'x');
+      expect(cut.timing.bars.map((b) => [b[0], b.at(-1)])).toEqual(
+        [[0, 3], [3, 4], [8, 9], [9, 12]].map(([a, b]) => [expect.closeTo(beatOf(a), 2), expect.closeTo(beatOf(b), 2)]),
+      );
+      const audio = new File([new Uint8Array([1])], 'take.m4a', { type: 'audio/mp4' });
+      const save = async (barTaps: unknown) =>
+        decodeProject(await encodeProject({ files: [audio], transcriptions: [{ ...t, barTaps: barTaps as number[][] }], results: [], edits: {} })).transcriptions?.[0]?.barTaps;
+      expect(await save([[1, 2], [5]])).toEqual([[1, 2], [5]]);
+      expect(await save([[1, 'x'], [], [3]])).toEqual([[3]]);
+    });
+
+    it('replaces taps tapped again, and takes single ones away', () => {
+      const bars = Array.from({ length: 10 }, (_, j) => [0, 1, 2, 3, 4].map((k) => j * 2 + k / 2));
+      const hints = addTaps({}, [2, 4, 6, 8, 10], bars);
+      expect(hints).toEqual({ barTaps: [[2, 4, 6, 8, 10]], barStarts: [] });
+      // Tapped again from 4.5 to 6.5: the old taps there go, those either side stay.
+      expect(addTaps(hints, [4.5, 6.5], bars).barTaps).toEqual([[2], [4.5, 6.5], [8, 10]]);
+      expect(addTaps(hints, [14], bars).barTaps).toEqual([[2, 4, 6, 8, 10], [14]]);
+      expect(removeBarStart(hints, 6.1, bars).barTaps).toEqual([[2, 4], [8, 10]]);
+      expect(removeBarStart(hints, 15, bars)).toEqual(hints);
+      expect(removeBarStart({ barTaps: [[3]] }, 3, bars).barTaps).toEqual([]);
+    });
+
+    it('keeps bar starts set exactly beside each other, replacing only taps near them', () => {
+      const bars = Array.from({ length: 10 }, (_, j) => [0, 1, 2, 3, 4].map((k) => j * 2 + k / 2));
+      const one = addBarStart({ barTaps: [[2, 4, 6, 8]] }, 6.5, bars);
+      expect(one).toEqual({ barTaps: [[2, 4], [8]], barStarts: [6.5] });
+      const two = addBarStart(one, 6.75, bars);
+      expect(two.barStarts).toEqual([6.5, 6.75]);
+      expect(addBarStart(two, 6.5, bars)).toEqual(two);
+      expect(removeBarStart(two, 6.5, bars)).toEqual({ ...two, barStarts: [6.75] });
+      // Tapping the passage again takes over from both.
+      expect(addTaps(two, [5, 7, 9], bars)).toEqual({ barTaps: [[2, 4], [5, 7, 9]], barStarts: [] });
+    });
+
+    it('keeps taps where they were drawn when others are changed', () => {
+      const t = threeBars();
+      const beatOf = (b: number) => 0.5 + b * 0.6;
+      const late = [0, 4, 5, 8].map((b) => beatOf(b) + 0.11);
+      const first = transcriptionToScore({ ...t, timeSignature: [4, 4], barTaps: [late] }, 'x');
+      expect(first.timing.placed.placedTaps).toEqual([0, 4, 5, 8].map((b) => expect.closeTo(beatOf(b), 2)));
+      // One set right: too few taps are left to tell that they were late, but they stay.
+      const settled = settleTaps({ barTaps: [late] }, first.timing.placed);
+      expect(settled.barTaps).toBeUndefined();
+      const hints = removeBarStart(settled, first.timing.placed.placedTaps[2], first.timing.bars);
+      expect(hints.placedTaps).toHaveLength(3);
+      const r = transcriptionToScore({ ...t, timeSignature: [4, 4], ...hints }, 'x');
+      expect(r.timing.bars.map((b) => b[0])).toEqual([0, 4, 8].map((b) => expect.closeTo(beatOf(b), 2)));
+    });
+
+    it('replaces a tap beside a bar start set exactly, but not one further off', () => {
+      const bars = Array.from({ length: 10 }, (_, j) => [0, 1, 2, 3, 4].map((k) => j * 2 + k / 2));
+      const placed = { placedTaps: [4, 6, 8], barLengths: [] };
+      expect(addBarStart(placed, 6.25, bars)).toMatchObject({ placedTaps: [4, 8], barStarts: [6.25] });
+      expect(addBarStart(placed, 5.25, bars)).toMatchObject({ placedTaps: [4, 6, 8], barStarts: [5.25] });
+      expect(addTaps(placed, [6.5, 8.5], bars)).toMatchObject({ placedTaps: [4], barTaps: [[6.5, 8.5]] });
+    });
+
+    it('flags bars left another length between bar starts', () => {
+      const t = threeBars();
+      const r = transcriptionToScore({ ...t, timeSignature: [4, 4], barStarts: [0.5 + 6 * 0.6] }, 'x');
+      expect(r.marks.map((m) => m.problem?.split(';')[0])).toEqual([undefined, 'this bar is 2/4 where the bars are 4/4', undefined, undefined]);
+    });
+
+    it('saves bar starts set exactly', async () => {
+      const audio = new File([new Uint8Array([1])], 'take.m4a', { type: 'audio/mp4' });
+      const save = async (barStarts: unknown) =>
+        decodeProject(await encodeProject({ files: [audio], transcriptions: [{ ...threeBars(), barStarts: barStarts as number[] }], results: [], edits: {} })).transcriptions?.[0]?.barStarts;
+      expect(await save([1.5, 4])).toEqual([1.5, 4]);
+      expect(await save(['x'])).toBeUndefined();
+    });
+
     it('keeps them in projects', async () => {
-      const t: SavedTranscription = { ...threeBars(), cuts: [[1, 2]], sections: [{ at: 0.6, title: 'Intro' }], pageBreaks: [3] };
+      const t: SavedTranscription = { ...threeBars(), placedTaps: [0.5, 2.9], barLengths: [{ at: 0.5, ticks: 72 }], cuts: [[1, 2]], sections: [{ at: 0.6, title: 'Intro' }], pageBreaks: [3] };
       const audio = new File([new Uint8Array([1])], 'take.m4a', { type: 'audio/mp4' });
       const back = decodeProject(await encodeProject({ files: [audio], transcriptions: [t], results: [], edits: {} }));
       expect(back.transcriptions?.[0]).toEqual(t);

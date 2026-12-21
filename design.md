@@ -296,10 +296,44 @@ The pipeline for an image (or a PDF without readable text) is:
 
 ## Note editor
 
-- **Edit notes** mode: click a beat on the image to open a side panel. It edits note
-  lengths, dots and tuplets; rest, P.M. and let ring; the fret on each string; ties,
-  hammer-ons/pull-offs, slides and bends; and the bar's time signature and tempo. It can
-  insert or delete beats, play a single beat, and undo a bar back to what was read.
+- **On the tab, no mode.** A click plays from there; a double-click chooses the note
+  nearest (the beat by x, the string by the nearest line) and opens the side panel. (There
+  was an "Edit notes" mode, where a click chose a beat instead: it hid editing behind a
+  button and made clicking mean two things.) The second click of a double-click doesn't
+  play from there again. Keys, taken before the player's (capture phase, so ← → step
+  beats rather than bars while a note is chosen), cover the common corrections: frets
+  (two digits within a second make 10-24, and are one undo step), dead notes, removing,
+  the same pitch on the next string (`moveToString`), a 16th earlier or later
+  (`nudgeNote`), a note value longer or shorter (`changeLength`), hearing the beat in the
+  tab (H) or recording (R), and N to step through `editor/doubtful.ts`: bars that don't
+  add up, and notes as shaded, quiet or doubtful. The panel keeps the rest: lengths,
+  dots and tuplets; rest, P.M. and let ring; ties, hammer-ons/pull-offs, slides and
+  bends; the bar's time signature and tempo; inserting and deleting beats; undoing a bar
+  back to what was read.
+  - `nudgeNote` works on the bar's onsets in 256ths of a whole note (a double-dotted 64th
+    is whole in it): take the note out, put it in a beat starting at the new onset or
+    split the beat it lands in, let the beat it left join the one before if nothing else
+    is struck there, then write each gap as one note value if one fits, else the longest
+    that fits and rests. Nudging back undoes it exactly, as the rest left by the first
+    split is where the note lands. Bars with tuplets are refused rather than guessed at.
+  - Right-click opens a menu of bar actions (`BarMenu`); dragging a bar line of a
+    recording onto a note is the B key (a bar start exactly there), plus taking away the
+    bar start the user gave at the old line, as one step. Merging two bars isn't offered:
+    a recording's bars follow the time signature, so the arranger would count two again.
+- **Undo and redo (`useTabDocument`).** Each step keeps the whole document from before a
+  change. Documents are immutable and share their parts, so a step costs little. Every
+  change to notes, deleted bars, titles, page breaks and bar starts records one. Two
+  cases needed care:
+  - Changes that redraw a recording or score file go through the queue, so for a moment
+    the document has its new settings but its old drawing. A change made then joins the
+    step before rather than saving that half-drawn document, and undo and redo wait
+    for the queue (without showing as loading).
+  - Notes being read from images when undoing are kept unless their lines moved, and
+    recordings are drawn again if the note shading has changed since the step.
+  - Adding files, the tuning, Time, All notes and Notes by start the history again: they
+    re-count or re-fret recordings and drop edits, and undoing past them would take files
+    out or bring back edits to bars that no longer exist. The bar starts' own history
+    ("Undo taps") became this one.
 - **Edits are stored per bar on top of** what was read, never overwriting it. That
   makes "undo all edits to this bar" simple, and re-reading never loses edits.
 - **Bar IDs (`state/barEdits.ts`).** Edits are keyed by a lasting bar ID, not by line or
@@ -312,6 +346,23 @@ The pipeline for an image (or a PDF without readable text) is:
   or re-fretting a recording drops its edits, as its bars change. A line read with more
   bars than were found gives the extra bars IDs of their own.
 - The edit operations are pure functions with tests (`web/src/editor/edits.ts`).
+- **Drawing edits.** Recordings and score files are drawn again with each edit, so the black
+  notation and PNG/PDF exports show it. (At first edits were only overlaid in blue on a
+  picture of the original.) Images and PDFs keep the overlay.
+  - Bars *as read* and *as drawn* are kept apart. `parse` always holds the bars as read, to
+    undo and compare with; only their beat positions come from the drawing. A source's
+    `Drawable` holds them and can write a score with edits in place of some (`scoreWith`).
+    `drawScore` draws that, and `withEdits` puts it in the document in the same update as
+    the edit, renumbering the lines after it.
+  - Recordings' scores are ours, so the edited bars just go in. In a score file only the
+    edited bars are replaced (`applyBarEdits`), first voice only, so the others keep
+    everything our model leaves out, such as strum arrows and captions.
+  - Cost per edit on the Forcione recording (263 bars, 13 pages), development build: about
+    155 ms, from 120 ms when nothing was redrawn. Working out the bars again (about 440 ms)
+    isn't needed for an edit. Pages that come out the same keep their canvas, and bars
+    that look the same skip the overlay.
+  - Considered: another tab component that supports editing. None found was mature and did
+    the playback, Guitar Pro files and recording sync that alphaTab does here.
 
 ## Sources and projects
 
@@ -334,8 +385,11 @@ The pipeline for an image (or a PDF without readable text) is:
   - BPM and sound.
 
   Versions 1 and 2 still open; their edits (whole lines) become bar edits once the lines
-  are loaded. Layout detection is deterministic, so saved results line up
-  with the lines when a project is reopened.
+  are loaded. Layout detection is deterministic, so saved results of images and PDFs line up
+  with the lines when a project is reopened. Recordings and score files are drawn afresh with
+  their notes, on perhaps more or fewer lines than when saved by an older version of the app
+  (e.g. before unlikely notes were left out), so their saved results aren't used and are left
+  out when matching the others (`matchResults`). Edits are restored by bar ID either way.
 
 ### Guitar Pro / MusicXML sources
 - **Deleting bars, section titles, page breaks (`ingest/barChanges.ts`).** Kept per
@@ -398,6 +452,34 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
   TFLite dependencies are overridden away (`[tool.uv] override-dependencies`) and its
   bundled **ONNX** model runs with onnxruntime. basic_pitch always opens ONNX models on
   the CPU, so the helper reopens it with the Core ML provider on a Mac.
+- **The guitar model** (`--detector guitar`, `guitar.py`) can find the notes instead: Kong
+  et al.'s piano network retrained on guitar by Riley et al. (GAPS, 2024), in its "paper
+  version". Network and decoding come from `piano-transcription-inference` 0.0.6; the
+  weights are pinned by revision and SHA-256, and loaded with `weights_only` so nothing in
+  the file can run.
+  - **Why a choice, not the default:** on GuitarSet's progression 3 (120 tracks; note
+    starts within 50 ms) it scores 88.9% precision, 89.7% recall, F 89.3, against 86.8 /
+    78.0 / 82.2 for Basic Pitch with our filter. But it was probably trained on part of
+    GuitarSet (it does better still on progressions 1 and 2), so a piece it can't have seen
+    should decide. The weights' licence is also unsettled (MIT, but trained on
+    non-commercial data).
+  - **The level is set first** (`set_level`): the whole recording is turned up or down to
+    average -30 dB (RMS), by at most +40 dB. The network takes level as it finds it, and
+    misses notes in recordings much louder than its training ones. The Forcione recording
+    averages -10 dB: it gave 1,961 notes as it was and 2,692 with the level set (96% of the
+    clear plucks Basic Pitch hears, up from 83%). GuitarSet is quiet (about -20 to -40 dB),
+    so it never showed this, and scores the same either way. Anything from about -21 to
+    -39 dB gives much the same notes, so one change for the whole recording is enough: a
+    passage 20 dB below the rest is still heard, though at 30 dB below a quarter is lost.
+  - **No clean-up:** joining repeats and leaving out unlikely notes were fitted to Basic
+    Pitch's mistakes. Refitted to this model they gain 0.1, so its notes have no attacks
+    measured, which leaves both off. The overtone rule stays on; it changes nothing here.
+  - **The beat is counted from Basic Pitch's notes** (`beatNotes`), whichever detector's
+    notes are written. The metre rules were fitted to them: from the guitar model's notes the
+    Forcione piece in 12/8 was counted at half speed (129 bars rather than 262), which the
+    Time menu can't put right. It also lets both be compared in the same bars.
+  - **Rejected:** combining both detectors (0.2 better, twice the work), and the same
+    authors' default model (F 83.4) and `guitar-fl` (87.7).
 - **beat_this** (CPJKU, MIT) finds beats and bar starts with PyTorch: MPS on a Mac, CUDA,
   or the CPU, falling back to the CPU if MPS fails. Its weights download on first use.
 - Linux uses the **CPU-only PyTorch** index; the default Linux wheels pull in gigabytes
@@ -408,7 +490,10 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
 ### The server
 - `POST /api/transcribe` takes the raw file (`application/octet-stream`, any size,
   streamed to a temporary file) and returns the detection plus the AAC copy in base64.
-- Results are cached in `server/.cache/transcribe/` by the file's SHA-256. One
+- `?detector=guitar` asks for the guitar model. The app keeps the beats and beat notes it
+  already has when switching, so the bars stay, and switching back to Basic Pitch uses the
+  beat notes rather than hearing the compressed copy again (which gave other bars).
+- Results are cached in `server/.cache/transcribe/` by the file's SHA-256 and detector. One
   transcription runs at a time. Helper errors (`error: …` on stderr) reach the user.
 
 ### Arranging (`shared/src/transcribe/`)
@@ -483,6 +568,47 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
   and beats are extended at the heard spacing to cover all the notes. Positions are
   interpolated between heard beats, so rubato doesn't distort the notation. Chosen
   automatically, bars have 2–4 beats (longer ones come from unreliable bar starts).
+- **Bars from the user's markers (`bars.ts`).** The user taps the first beat of bars, or sets
+  one exactly while paused. Notes are snapped to the timeline of ticks before bar lines are
+  placed, so moving the lines can't move a note. Lines go on sixteenth notes, never inside a
+  triplet, and bars can be any length.
+  - **A marker changes only the bar it is in and those after it, up to the next marker** (asked
+    for, to work through a piece from left to right). Bars before the first marker are those
+    written without any; from each marker, bars of the usual length run to the next one.
+  - The bar left over before a marker keeps its true time signature, so playback and exports
+    stay right, and is flagged in red (`BarPlace.usual`, `BarMark.problem`). So is any bar that
+    differs because a line can't go inside a triplet.
+  - A leftover shorter than a beat is joined to the bar before: the marker moves that bar line.
+    Never past another marker.
+  - Each run of 4 or more taps is first shifted as a whole (−150 to +300 ms) onto note starts,
+    for reaction time and sound delay. Then a small Viterbi search picks the eighths meant.
+    That depends on the whole run, so it is done once: `barTaps` holds only taps not yet
+    drawn, and the next change moves them to `placedTaps` (`settleTaps`), where they stay.
+  - Bar starts set while paused (`barStarts`) are exact: the note nearest the cursor, on any
+    sixteenth. At first they were treated as taps, so they moved to an eighth: of 288 notes of
+    the Forcione recording, none of the 125 on other sixteenths could start a bar. Inside a
+    triplet (12 of them) no time signature fits, so the app says so and does nothing. One
+    replaces a tap within a quarter of a bar; further off, both stay.
+  - With Time on Auto, a run of 3 or more taps sets the bar length from there to the next
+    marker already given (`barLengths`): the one that best explains its gaps, allowing for
+    missed taps. A time signature asked for wins.
+  - Edges of deleted stretches after the first marker are fixed bar lines, so nothing beside
+    them is lost. Before it they aren't, as no bar there may change.
+  - **Removed (2026-12-13):** placing the other bar lines by a search for where tapped phrases
+    come back. On simulated performances it got 54–93% of repeated bars right where the metre
+    changes, but one marker could move bars anywhere, with odd lengths in places the user
+    hadn't reached. It is in the history before this change.
+  - Taps made while playing are applied on pausing: working out the bars takes about
+    half a second, and redrawing moves the music on the page and restarts the synth.
+  - Rejected: re-tracking the beat from the taps, which would give more regular bars but
+    change note lengths; the user asked for the timing to be kept.
+  - **Corrected notes (`recut.ts`, `recutEdits` in `barEdits.ts`).** Recordings' ticks don't
+    depend on bar lines, so edited bars are laid on the timeline and cut again at the new
+    lines: notes held across are split and tied, tied ones joined. A bar that can't be cut (a
+    line inside a tuplet the user wrote, or more beats than fit) loses its edit, with a notice.
+    Changed lengths move the notes after them on the page but not in the recording, so an
+    edited bar's notes are first matched to those transcribed (`anchors`). That gives both
+    the time of the note a bar is started on (`heardAt`) and where the edited bar is cut.
 - **Tempo marks:** the median tempo at bar 1; a new mark only where 4 bars agree within
   10% and differ from the current mark by 10% or more.
 - **Snapping (`arrange.ts`).** 24 ticks per quarter, so 32nds (3) and triplet eighths
@@ -504,6 +630,47 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
   0.30 it is joined to the note before. That joins a third of notes heard twice and 2%
   of real re-plucks: note precision 65.8% → 68.1%, recall 83.5% → 82.7%. Older
   transcriptions (no attacks) are left alone; the editor's Join tools remain for the rest.
+- **Loudness and confidence on the tab.** Each fretted note of a recording keeps its
+  detected `velocity`, its measured `level` and, where the model could judge it, its
+  `chance` (`Note` in `model.ts`; chances are worked out even with All notes, so the notes
+  that would be left out can be seen). alphaTab notes have nowhere to hold them, so
+  `toAlphaTab` keeps them in a WeakMap by alphaTab note, and `scoreToNotes` reads them
+  back; that's how they reach the parsed bars, edits and the player.
+  - **Level, not the detectors' velocity.** The server measures every note's `level`
+    (`measure_levels`): dB of its pitch and two harmonics (weighted 1, 0.6, 0.4) over the
+    12-58 ms after it starts, on the CQT already made for attacks. The guitar model's
+    velocities are 99 or 100 of 128 for every note (its velocity output was never
+    trained on guitar loudness), and Basic Pitch's correlate only 0.40 with level on the
+    Forcione recording. Velocities whose 5th-95th percentiles are under 0.02 apart are
+    ignored (`loudnessScale`); older transcriptions without levels fall back to them.
+  - **Shading** goes by level (else velocity) from the piece's 5th to its 95th
+    percentile. Fret numbers are coloured with alphaTab's note styles: red by 1 - chance
+    (fully red at 0.2), then lightened towards white by quietness, at most to 72% so
+    they stay readable.
+  - **Playback matches the recording.** `web/scripts/velocity.ts calibrate` renders notes
+    through the app's own synth (alphaSynth offline, sonivox.sf2) and measures them the
+    same way: the synth's level is the same curve of velocity for every pitch and sound
+    (about 20 log10 of velocity, within 0.9 dB), plus a loudness per pitch and sound
+    (low notes about 8 dB louder than high ones on the steel guitar). `synthLevels.ts`
+    holds both. Each note gets the velocity that makes the synth play its pitch as loud
+    as the recording, with the piece's loudest notes (98th percentile, against the
+    synth's pitch) at 127, and none below 10. `velocity.ts compare` renders a project's
+    tab and measures each note against the recording. Forcione recording, steel guitar:
+    | | corr. with recording | error sd | note-to-note corr. | step sd (recording) |
+    |---|---|---|---|---|
+    | one velocity (before) | 0.27 | 5.2 dB | 0.24 | 2.5 (6.2) dB |
+    | level onto p-ff, linearly | 0.74 | 3.6 dB | 0.74 | 3.6 dB |
+    | matched (guitar model) | 0.93 | 1.9 dB | 0.92 | 5.7 dB |
+    | matched (Basic Pitch) | 0.92 | 1.9 dB | 0.90 | 5.5 (5.6) dB |
+
+    Nylon guitar: 0.92. Velocities are set in the MIDI alphaTab makes (`midiLoad`,
+    `applyVelocities`), each note-on found by its start tick and pitch. Rejected:
+    alphaTab's dynamics, 16 velocity apart, which sounded warbled (a third of successive
+    beats jumped 32 or more, as notes heard nearly alike fell either side of a step);
+    smoothing loudness over the passage, which would hide quiet false notes. The offline
+    synth gives NaN samples at 22.05 kHz, so the scripts render at 44.1 kHz and resample.
+  - The shading is a module setting (`noteShading`) that recordings' pages are redrawn
+    with; it is part of each page's content key, so drawn pages are repainted.
 - **Notes that probably weren't played (`likely.ts`).** After notes heard twice are
   joined, 30% of the notes left are still false on GuitarSet (`eval/guitarset/false_notes.py`
   sorts them by cause): one pluck found twice ~50 ms apart, or a real note found 50-150 ms
@@ -547,7 +714,7 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
 
 ### In the app (`web/src/ingest/mediaFile.ts`)
 - The arranged bars become an alphaTab score and go through the Guitar Pro source path
-  (`renderScoreFile`), so drawing, cursor, seeking, editing, tunings and exports work
+  (`drawScore`), so drawing, cursor, seeking, editing, tunings and exports work
   unchanged. Their lines are marked as already read.
 - Frets are chosen for the project's tuning. Changing the tuning re-frets recordings:
   the document is rebuilt source by source, recordings re-arranged from their saved
@@ -563,6 +730,9 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
 - Arranging is tested on synthetic detections: steady and drifting tempo, pickups, 3/4,
   triplets, rests, ties across bar lines, chords, out-of-range notes, overtones, and 25
   random pieces that must all produce whole bars with one note per string.
+- Bars from taps: late, uneven and missed taps, odd bars, off-beat starts, triplets, deleted
+  stretches, a phrase coming back, and 40 random pieces with random taps, which must give
+  whole bars with every note where it was. Corrected notes are cut into new bars and back.
 - The service is tested with a stand-in helper script (caching, errors, missing `uv`).
 - The web side checks that arranged bars survive alphaTab, Guitar Pro export and
   re-import, and projects.
@@ -639,9 +809,8 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
 - Magazine scans: slides, then bends; groups of 5 and 7; the 43 songs not yet cleaned.
 - The local reader for other tab styles (Songsterr screenshots, Guitar Pro PDFs) and as
   the default reader.
-- Recordings: detecting bends, slides, hammer-ons and palm muting; a note detector
-  trained for guitar (filtering can't raise recall); a finer control than All notes over
-  how many doubtful notes to keep.
+- Recordings: detecting bends, slides, hammer-ons and palm muting; a finer control than
+  All notes over how many doubtful notes to keep.
 - Play repeats and alternate endings for GP sources (and for screenshots that show them),
   and voices after the first.
 - Loop any chosen range of bars (Loop now repeats 1, 2, 4 or 8 bars from the cursor).

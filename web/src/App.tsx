@@ -3,11 +3,14 @@ import { PageView } from './components/PageView';
 import { Transport } from './components/Transport';
 import { BeatEditor, type Selection } from './components/BeatEditor';
 import { BarTools } from './components/BarTools';
-import { nearestBeat } from './editor/edits';
-import { DEFAULT_PROGRAM } from './playback/toAlphaTab';
+import { changeLength, insertBeatAfter, moveToString, nearestBeat, nudgeNote, setFret, updateBar, updateBeat } from './editor/edits';
+import { marksToCheck, stepMark } from './editor/doubtful';
+import { BarMenu, type BarMenuItem } from './components/BarMenu';
+import type { Note, ParsedSystem } from '@tabpdfplay/shared';
+import { DEFAULT_PROGRAM, notesVelocities, noteShading, type NoteShading } from './playback/toAlphaTab';
 import { usePlayer, type Hear, type RecordingMedia } from './playback/usePlayer';
-import { useCursor } from './playback/useCursor';
-import { buildTimeline, tickAtClick } from './playback/timeline';
+import { liveTick, useCursor } from './playback/useCursor';
+import { barStartNear, buildTimeline, cursorAt, tickAtClick } from './playback/timeline';
 import { useTabDocument } from './state/useTabDocument';
 import { download, fileNameFor, isProjectFileName, projectNameOf, saveProjectFile, type SaveHandle } from './state/project';
 import { ExportDialog, type ExportFormat, type ExportOptions } from './components/ExportDialog';
@@ -23,8 +26,14 @@ import { canJoin, joinRepeats, pitchesInBar, tieHolds, type JoinScope } from './
 import { TrackDialog, type TrackRequest } from './components/TrackDialog';
 import { SCORE_EXTENSIONS } from './ingest/scoreFile';
 import { MEDIA_EXTENSIONS } from './ingest/mediaFile';
-import { TIME_SIGNATURES } from '@tabpdfplay/shared';
+import { TIME_SIGNATURES, type Detector } from '@tabpdfplay/shared';
 import { AboutDialog } from './components/AboutDialog';
+
+/** The shortest stretch of the recording R plays, in seconds: a single fast note is over
+ *  before it can be heard. */
+const SHORTEST_HEARD = 0.5;
+/** Two digits typed within this long make one fret (1 then 2: 12). */
+const TWO_DIGITS_MS = 1000;
 
 export default function App() {
   // Guitar Pro / MusicXML files with several tracks ask which one to use.
@@ -47,10 +56,28 @@ export default function App() {
   const { pages, systems, parse, score } = doc;
   /** The first recording added, if any: its time signature is shown and set in the toolbar. */
   const recording = doc.sources.find((src) => src.transcription);
+  const detector: Detector = recording?.transcription?.detection.detector ?? 'basic-pitch';
   const [showLayout, setShowLayout] = useState(false);
   const [showNotes, setShowNotes] = useState(true);
-  const [editMode, setEditMode] = useState(false);
+  const [shading, setShading] = useState<NoteShading>(() => ({ ...noteShading }));
+  const [playVelocity, setPlayVelocity] = useState(false);
+  const shade = (change: Partial<NoteShading>) => {
+    setShading((was) => ({ ...was, ...change }));
+    doc.setNoteShading(change);
+  };
+  // What's chosen for editing: a note (double-click), or bars (Shift-click, right-click).
   const [selection, setSelection] = useState<Selection | null>(null);
+  /** Why the last editing key did nothing, or what N stepped to: shown while that's still
+   *  what's selected (in the panel, or on its own with nothing selected), for a while. */
+  const [message, setMessage] = useState<{ text: string; at: string } | null>(null);
+  const keyOf = (s: Selection | null) => (s ? `${s.bar}:${s.beat}:${s.string}:${s.to}` : '');
+  const say = (text: string, at: Selection | null = selection) => setMessage({ text, at: keyOf(at) });
+  const shownMessage = message && message.at === keyOf(selection) ? message.text : null;
+  useEffect(() => {
+    if (!message) return;
+    const t = setTimeout(() => setMessage(null), 6000);
+    return () => clearTimeout(t);
+  }, [message]);
 
   // Playback. BPM follows the tempo read from the image until the user changes it.
   const [program, setProgram] = useState(DEFAULT_PROGRAM);
@@ -65,7 +92,7 @@ export default function App() {
     if (!own.length) return undefined;
     return { file: recording.file, firstBar: Math.min(...own.map((s) => s.firstBar)), bars: recording.timing.bars };
   }, [recording, systems]);
-  const player = usePlayer(score, bpm, program, { media, hear: media ? hear : 'tab', loopBars });
+  const player = usePlayer(score, bpm, program, { media, hear: media ? hear : 'tab', loopBars, velocity: playVelocity });
   const barLabels = useMemo(() => {
     let last = 0;
     return score.bars.map((b) => String((last = b.bar?.number ?? last + 1)));
@@ -92,7 +119,6 @@ export default function App() {
   const startNew = () => {
     if (doc.sources.length && !window.confirm('Start a new project? Unsaved notes and edits will be lost.')) return;
     setSelection(null);
-    setEditMode(false);
     setProgram(DEFAULT_PROGRAM);
     doc.clear();
     setProject({ name: 'Untitled' });
@@ -110,36 +136,107 @@ export default function App() {
   const scrollerRef = useRef<HTMLElement>(null);
   const timeline = useMemo(() => buildTimeline(score), [score]);
   const registerCursor = useCursor(timeline, player.live, systems, scrollerRef);
-  const { seekTick } = player.controls;
+  const { seekTick, playLoopFrom } = player.controls;
+  const loopStart = player.state.loop?.from;
 
-  // In edit mode a click selects the nearest beat (Shift-click: a range of bars from the
-  // one selected); otherwise it seeks there.
+  // Tapping the first beat of bars. While playing, taps wait (shown on the tab) until it
+  // stops, as redrawing moves the music on the page and would interrupt the sound.
+  const [taps, setTaps] = useState<{ tick: number; time: number }[][]>([]);
+  const tapsRef = useRef(taps);
+  tapsRef.current = taps;
+  const { recordingTime } = player.controls;
+  const { tapBars, startBar, heardTime, untapBar } = doc;
+  /** Why B did nothing, if so. */
+  const [tapProblem, setTapProblem] = useState<string | null>(null);
+  useEffect(() => setTapProblem(null), [timeline, player.state.tick, player.state.playing]);
+  const recordingFile = media?.file;
+  /** `player.live.seeks` when the cursor was put on the selected beat; null once played on. */
+  const cursorOnSelection = useRef<number | null>(null);
+  const onTap = useCallback(() => {
+    if (!recordingFile) return;
+    const tick = liveTick(timeline, player.live.current);
+    if (!player.live.current.playing) {
+      // Paused: exactly on the note under the cursor, or if that bar start is the user's
+      // already, take it away.
+      // The beat selected in the editor, unless the cursor has been moved since. It can be
+      // past the end of an over-full bar, where the cursor can't go.
+      const beat = selection?.to === undefined && cursorOnSelection.current === player.live.current.seeks ? selection?.beat : null;
+      const bar = beat != null ? timeline.bars[selection!.bar] : undefined;
+      const beatTick = bar?.beats[beat!]?.tick;
+      const at = bar && beatTick === undefined ? { tick: bar.end, bar, beat: beat!, allowed: true } : barStartNear(timeline, beatTick ?? tick);
+      const exact = at && (heardTime(recordingFile, score.bars[at.bar.index]?.id, at.beat) ?? recordingTime(at.tick));
+      if (!at || exact === null) return; // in another file's bars
+      if (!at.allowed) return setTapProblem("A bar can't start inside a triplet");
+      setSelection(null); // bars are about to be renumbered
+      if (at.tick === at.bar.start && score.bars[at.bar.index]?.tapped) untapBar(recordingFile, exact);
+      else startBar(recordingFile, exact);
+      return;
+    }
+    const time = recordingTime(tick);
+    if (time === null) return; // in another file's bars
+    setTaps((runs) => {
+      const run = runs[runs.length - 1];
+      const last = run?.[run.length - 1];
+      const tap = { tick, time };
+      // Going back (a loop, or a click) starts a new run.
+      return last && time > last.time ? [...runs.slice(0, -1), [...run, tap]] : [...runs, [tap]];
+    });
+  }, [recordingFile, timeline, player.live, recordingTime, heardTime, score, startBar, untapBar, selection]);
+  useEffect(() => setTaps([]), [recordingFile]);
+  const playing = player.state.playing;
+  useEffect(() => {
+    if (playing) cursorOnSelection.current = null;
+  }, [playing]);
+  useEffect(() => {
+    if (playing || !recordingFile || !tapsRef.current.length) return;
+    setSelection(null);
+    tapBars(recordingFile, tapsRef.current.map((run) => run.map((t) => t.time)));
+    setTaps([]);
+  }, [playing, recordingFile, tapBars]);
+  const tapMarks = useMemo(
+    () =>
+      taps.flat().flatMap(({ tick }) => {
+        const at = cursorAt(timeline, tick);
+        return at ? [{ page: at.bar.page, system: at.bar.system, x: at.x }] : [];
+      }),
+    [taps, timeline],
+  );
+
+  // A click plays from there (Shift-click: selects bars, from the one selected); a
+  // double-click chooses the note nearest to edit.
   const onBarClick = useCallback(
     (index: number, x: number, shift: boolean) => {
-      if (!editMode) seekTick(tickAtClick(timeline, index, x));
-      else if (shift) setSelection((cur) => (cur ? { ...cur, to: index } : { bar: index, beat: null }));
-      else setSelection({ bar: index, beat: nearestBeat(score.bars[index]?.bar ?? null, x) });
+      // While looping, clicking another bar plays the loop from there; in the loop's first bar it
+      // goes to the note clicked, as without a loop.
+      if (shift) setSelection((cur) => (cur ? { ...cur, to: index } : { bar: index, beat: null }));
+      else if (loopStart !== undefined && index !== loopStart) playLoopFrom(index);
+      else seekTick(tickAtClick(timeline, index, x));
     },
-    [editMode, score, seekTick, timeline],
+    [seekTick, playLoopFrom, loopStart, timeline],
   );
-  // In edit mode the play cursor follows the beat being edited (clicked, or stepped to with
-  // ◀ ▶), so play starts from there. While playing it is left alone, so the music carries on.
+  const onBarDoubleClick = useCallback(
+    (index: number, x: number, string: number) => setSelection({ bar: index, beat: nearestBeat(score.bars[index]?.bar ?? null, x), string }),
+    [score],
+  );
+  // The play cursor follows the beat being edited (chosen, or stepped to), so play starts
+  // from there. While playing it is left alone, so the music carries on.
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
-  const selBar = editMode ? selection?.bar : undefined;
-  const selBeat = editMode ? selection?.beat : undefined;
+  const selBar = selection?.bar;
+  const selBeat = selection?.beat;
   useEffect(() => {
     if (selBar === undefined || player.live.current.playing) return;
     const bar = timelineRef.current.bars[selBar];
     if (bar) seekTick(selBeat != null ? (bar.beats[selBeat]?.tick ?? bar.start) : bar.start);
+    cursorOnSelection.current = player.live.current.seeks;
   }, [selBar, selBeat, seekTick, player.live]);
 
   /** Several bars selected: first and last index. */
   const range = useMemo((): [number, number] | undefined => {
-    if (!editMode || !selection || selection.to === undefined || selection.to === selection.bar) return undefined;
+    if (!selection || selection.to === undefined || selection.to === selection.bar) return undefined;
     return [Math.min(selection.bar, selection.to), Math.max(selection.bar, selection.to)];
-  }, [editMode, selection]);
-  const clickable = editMode ? timeline.bars.length > 0 : player.state.ready && timeline.bars.length > 0;
+  }, [selection]);
+  const clickable = timeline.bars.length > 0;
 
   // Per-page slices, memoised so pages only re-render when their own content changes.
   const perPage = useMemo(
@@ -150,10 +247,14 @@ export default function App() {
       })),
     [pages, systems, score],
   );
+  const tapsByPage = useMemo(
+    () => new Map([...new Set(tapMarks.map((t) => t.page))].map((page) => [page, tapMarks.filter((t) => t.page === page)])),
+    [tapMarks],
+  );
 
   // The bar being edited, located within its line.
   const sel = useMemo(() => {
-    if (!editMode || !selection) return null;
+    if (!selection) return null;
     const scoreBar = score.bars[selection.bar];
     const system = scoreBar && systems[scoreBar.system];
     if (!system) return null;
@@ -161,7 +262,6 @@ export default function App() {
     const sysData = doc.editedSystem(system.index);
     const bar = sysData.bars[localBar];
     if (!bar) return null;
-    const original = doc.parsedSystem(system.index).bars[localBar];
     const beat = selection.beat !== null && selection.beat < bar.beats.length ? selection.beat : bar.beats.length ? 0 : null;
     return {
       scoreBar,
@@ -169,9 +269,9 @@ export default function App() {
       localBar,
       bar,
       beat,
-      canRevert: JSON.stringify(bar) !== JSON.stringify(original),
+      canRevert: !!scoreBar.id && !!doc.edits[scoreBar.id],
     };
-  }, [editMode, selection, score, systems, doc]);
+  }, [selection, score, systems, doc]);
 
   // Joining notes heard twice: the document's lines as edited, in order.
   const lines = useMemo(() => systems.map((s) => doc.editedSystem(s.index)), [systems, doc]);
@@ -181,7 +281,7 @@ export default function App() {
     const here: [number, number] = [line, sel.localBar];
     const apply = (scope: JoinScope) => {
       const r = joinRepeats(lines, doc.tuning, scope);
-      for (const li of r.changed) doc.edit(systems[li].index, () => r.lines[li]);
+      doc.editLines([...r.changed].map((li) => [systems[li].index, () => r.lines[li]]));
       return r;
     };
     const placeOf = (barIndex: number): [number, number] => {
@@ -208,7 +308,7 @@ export default function App() {
   const [barError, setBarError] = useState<string | null>(null);
   useEffect(() => setBarError(null), [selection]);
   const barTools = (() => {
-    if (!editMode || !selection) return null;
+    if (!selection) return null;
     const [lo, hi] = range ?? [selection.bar, selection.bar];
     const first = doc.barSource(lo);
     const last = doc.barSource(hi);
@@ -227,6 +327,7 @@ export default function App() {
           unavailable={unavailable}
           section={score.bars[lo]?.section}
           pageBreak={score.bars[lo]?.pageBreak}
+          lineBreak={score.bars[lo]?.lineBreak}
           canPageBreak={!!first && first.index > 0}
           onDelete={() => {
             const why = doc.deleteBars(lo, hi);
@@ -234,6 +335,7 @@ export default function App() {
             else setSelection(null);
           }}
           onSection={(title) => doc.setSection(lo, title)}
+          onLineBreak={(on) => doc.setLineBreak(lo, on)}
           onPageBreak={(on) => doc.setPageBreak(lo, on)}
         />
         {barError && <p className="error">{barError}</p>}
@@ -242,23 +344,291 @@ export default function App() {
   })();
   const hasCuts = doc.sources.some((src) => src.transcription?.cuts?.length || src.barChanges?.deleted?.length);
 
+  // Right-click on a bar: a menu of what can be done to it, or to the bars selected if
+  // it's one of them (below).
+  const [menu, setMenu] = useState<{ bar: number; x: number; at: { x: number; y: number } } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const onBarMenu = useCallback((bar: number, x: number, at: { x: number; y: number }) => setMenu({ bar, x, at }), []);
+
   const stepBeat = (dir: -1 | 1) => {
-    if (!sel) return;
+    if (!sel || !selection) return;
+    const string = selection.string;
     const next = sel.beat === null ? null : sel.beat + dir;
-    if (next !== null && next >= 0 && next < sel.bar.beats.length) return setSelection({ bar: selection!.bar, beat: next });
-    const barIndex = selection!.bar + dir;
+    if (next !== null && next >= 0 && next < sel.bar.beats.length) return setSelection({ bar: selection.bar, beat: next, string });
+    const barIndex = selection.bar + dir;
     const target = score.bars[barIndex];
     if (!target) return;
     const count = target.bar?.beats.length ?? 0;
-    setSelection({ bar: barIndex, beat: count ? (dir > 0 ? 0 : count - 1) : null });
+    setSelection({ bar: barIndex, beat: count ? (dir > 0 ? 0 : count - 1) : null, string });
   };
 
+  /** Change the line of the bar being edited, then select `select` in it. */
+  const editHere = (fn: (sys: ParsedSystem) => ParsedSystem, key?: string, select?: Partial<Selection>) => {
+    if (!sel || !selection) return;
+    doc.edit(sel.system.index, fn, key);
+    if (select) setSelection({ ...selection, ...select });
+  };
+
+  const deleteBars = (lo: number, hi: number) => {
+    const why = doc.deleteBars(lo, hi);
+    if (why) say(why);
+    else setSelection(null);
+  };
+
+  /** When beat `beat` of bar `bar` was heard in the recording (`beat` past the last: the
+   *  bar's end), or null if it isn't the recording's. */
+  const heardAt = (bar: number, beat: number): number | null => {
+    const tb = timeline.bars[bar];
+    if (!recordingFile || !tb) return null;
+    if (beat >= tb.beats.length) return heardAt(bar + 1, 0) ?? recordingTime(tb.end - 1);
+    return heardTime(recordingFile, score.bars[bar]?.id, beat) ?? recordingTime(tb.beats[beat].tick);
+  };
+  /** Play bars `lo`..`hi` of the recording, or just beat `beat` of `lo`. */
+  const hearRecording = (lo: number, hi: number, beat: number | null) => {
+    const from = heardAt(lo, beat ?? 0);
+    if (from === null) return say("This isn't a bar of the recording");
+    const to = beat === null ? heardAt(hi, Infinity) : heardAt(lo, beat + 1);
+    player.controls.playRecordingSpan(from, Math.max(to ?? from + 1, from + SHORTEST_HEARD));
+  };
+  const hearSelected = () => {
+    if (!selection) return;
+    const [lo, hi] = range ?? [selection.bar, selection.bar];
+    // A bar chosen (Shift-click, or N to a bar): all of it.
+    hearRecording(lo, hi, range ? null : selection.beat);
+  };
+
+  /** Start a bar of the recording exactly at beat `beat` of bar `bar` (as B does), or put
+   *  the bar line at the start of bar `from` there (`from` given: dragging it). */
+  const startBarAt = (bar: number, beat: number | null, from?: number) => {
+    const tb = timeline.bars[bar];
+    if (!recordingFile || !tb) return;
+    const at = barStartNear(timeline, beat === null ? tb.start : (tb.beats[beat]?.tick ?? tb.end));
+    if (!at) return;
+    if (!at.allowed) return say("A bar can't start inside a triplet", null);
+    const time = heardTime(recordingFile, score.bars[at.bar.index]?.id, at.beat) ?? recordingTime(at.tick);
+    if (time === null) return say('Bar lines can only be moved within the recording', null);
+    const was = from === undefined ? undefined : timeline.bars[from];
+    if (was && at.tick === was.start) return;
+    setSelection(null); // bars are about to be renumbered
+    if (!was) return startBar(recordingFile, time);
+    // The bar start given there before, if it was given, goes.
+    const old = score.bars[from!]?.tapped ? (heardTime(recordingFile, score.bars[from!]?.id, 0) ?? recordingTime(was.start)) : null;
+    doc.moveBarStart(recordingFile, old, time);
+  };
+
+  // Places to check, for N: bars that don't add up, and notes shaded as doubtful or quiet.
+  const marks = useMemo(
+    () => marksToCheck(doc.sources.map((src) => score.bars.filter((b) => b.page >= src.firstPage && b.page < src.firstPage + src.pageCount)), shading),
+    [doc.sources, score, shading],
+  );
+  // Each note's velocity, for the panel: as set, or as it would be played from how it was heard.
+  const velocities = useMemo(() => {
+    const all = new Map<Note, number>();
+    for (const src of doc.sources) {
+      const bars = score.bars.filter((b) => b.page >= src.firstPage && b.page < src.firstPage + src.pageCount).map((b) => b.bar);
+      for (const [n, v] of notesVelocities(bars, doc.tuning, program)) all.set(n, v);
+    }
+    return all;
+  }, [doc.sources, score, doc.tuning, program]);
+  const stepToMark = (dir: 1 | -1) => {
+    // From the note selected, else from the bar playing.
+    const m = stepMark(marks, selection ? { ...selection, string: selection.string ?? null } : { bar: player.state.bar, beat: -2, string: null }, dir);
+    if (!m) {
+      const also = shading.loudness && shading.confidence ? '' : ' Tick Show velocity or Show confidence to step through quiet or doubtful notes too.';
+      return say(`Nothing to check: every bar adds up.${also}`, selection);
+    }
+    const next: Selection = { bar: m.bar, beat: m.beat, string: m.string ?? undefined };
+    setSelection(next);
+    say(m.beat === null ? `This bar's ${m.why}` : `This note was ${m.why}`, next);
+  };
+
+  // Editing from the keyboard (not while typing in a field). Keys used here aren't passed
+  // on, so with a note chosen the arrow keys move between notes, not bars.
+  const fretTyped = useRef({ at: '', text: '', time: 0 });
+  const onEditKey = (e: KeyboardEvent): boolean => {
+    if (menu) return false; // the bar menu has the keys
+    const key = e.key;
+    const lower = key.length === 1 ? key.toLowerCase() : key;
+    if (e.metaKey || e.ctrlKey) {
+      if (lower !== 'z' && lower !== 'y') return false;
+      if (lower === 'y' || e.shiftKey) doc.redo();
+      else doc.undo();
+      return true;
+    }
+    if (lower === 'n' && !e.altKey) {
+      stepToMark(e.shiftKey ? -1 : 1);
+      return true;
+    }
+    if (!selection) return false;
+    if (key === 'Escape') {
+      setSelection(null);
+      return true;
+    }
+    if (lower === 'r' && !e.altKey) {
+      hearSelected();
+      return true;
+    }
+    if (range) {
+      if (key !== 'Delete' && key !== 'Backspace') return false;
+      deleteBars(range[0], range[1]);
+      return true;
+    }
+    if (!sel) return false;
+    if (lower === 'h' && !e.altKey) {
+      if (sel.beat !== null) player.controls.playBeat(selection.bar, sel.beat);
+      return true;
+    }
+    const string = selection.string;
+    const beatAt = sel.beat;
+    const beat = beatAt === null ? null : sel.bar.beats[beatAt];
+    const onString = !!beat && !!string && beat.notes.some((n) => n.string === string);
+    if (key === 'ArrowLeft' || key === 'ArrowRight') {
+      const dir = key === 'ArrowLeft' ? -1 : 1;
+      if (!e.altKey) stepBeat(dir);
+      else if (!onString) say('Choose a note first (double-click it)');
+      else {
+        const r = nudgeNote(sel.bar, beatAt!, string!, dir);
+        if (typeof r === 'string') say(r);
+        else editHere((sys) => updateBar(sys, sel.localBar, () => r.bar), undefined, { beat: r.beat });
+      }
+      return true;
+    }
+    if (key === 'ArrowUp' || key === 'ArrowDown') {
+      const dir = key === 'ArrowUp' ? -1 : 1;
+      const strings = doc.tuning.length;
+      if (!e.altKey) setSelection({ ...selection, string: Math.min(strings, Math.max(1, (string ?? (dir > 0 ? 0 : strings + 1)) + dir)) });
+      else if (!onString) say('Choose a note first (double-click it)');
+      else {
+        const r = moveToString(beat!, string!, string! + dir, doc.tuning);
+        if (typeof r === 'string') say(r);
+        else editHere((sys) => updateBeat(sys, sel.localBar, beatAt!, () => r), undefined, { string: string! + dir });
+      }
+      return true;
+    }
+    if (e.altKey) return false;
+    if (/^[0-9]$/.test(key) || lower === 'x') {
+      const s = string ?? 1;
+      const at = `${selection.bar}:${beatAt ?? 0}:${s}`;
+      // A second digit straight after the first makes frets 10-24.
+      const typed = fretTyped.current;
+      const now = performance.now();
+      const two = typed.at === at && now - typed.time < TWO_DIGITS_MS && /^[12]$/.test(typed.text) && /^\d$/.test(key) && Number(typed.text + key) <= 24;
+      const text = lower === 'x' ? 'x' : two ? typed.text + key : key;
+      fretTyped.current = { at, text, time: now };
+      if (beatAt === null) {
+        // An empty bar: the note starts it.
+        editHere(
+          (sys) => updateBeat(insertBeatAfter(sys, sel.localBar, null).system, sel.localBar, 0, (b) => setFret(b, s, text)),
+          `fret:${at}`,
+          { beat: 0, string: s },
+        );
+      } else editHere((sys) => updateBeat(sys, sel.localBar, beatAt, (b) => setFret(b, s, text)), `fret:${at}`, { string: s });
+      return true;
+    }
+    if (key === 'Delete' || key === 'Backspace') {
+      if (onString) editHere((sys) => updateBeat(sys, sel.localBar, beatAt!, (b) => setFret(b, string!, '')));
+      return true;
+    }
+    if (key === '+' || key === '=' || key === '-' || key === '_') {
+      if (beat) editHere((sys) => updateBeat(sys, sel.localBar, beatAt!, (b) => changeLength(b, key === '+' || key === '=' ? 1 : -1)));
+      return true;
+    }
+    return false;
+  };
+  const editKey = useRef(onEditKey);
+  editKey.current = onEditKey;
   useEffect(() => {
-    if (!editMode) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setSelection(null);
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [editMode]);
+    const onKey = (e: KeyboardEvent) => {
+      // Not while typing in a field or choosing from a list (a ticked box doesn't count).
+      if ((e.target as HTMLElement).closest('input:not([type=checkbox]):not([type=radio]), select, textarea, [contenteditable="true"]')) return;
+      if (editKey.current(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    // Before the player's keys (arrows: bars), which listen after.
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
+
+  const barMenu = (() => {
+    if (!menu) return null;
+    const [lo, hi] = range && menu.bar >= range[0] && menu.bar <= range[1] ? range : [menu.bar, menu.bar];
+    const single = lo === hi;
+    const bar = score.bars[lo];
+    const first = doc.barSource(lo);
+    const last = doc.barSource(hi);
+    const drawn = (at: typeof first) => !!at && (!!at.source.transcription || at.source.track !== undefined);
+    const label = single ? (barLabels[lo] ?? String(lo + 1)) : `${barLabels[lo] ?? lo + 1}–${barLabels[hi] ?? hi + 1}`;
+    const note = !drawn(first) || !drawn(last)
+      ? "Bars of images and PDFs can't be deleted, given a section title or start a page yet."
+      : first!.source !== last!.source
+        ? 'Select bars of one file at a time.'
+        : undefined;
+    const ofRecording = !!recordingFile && first?.source.file === recordingFile && last?.source.file === recordingFile;
+    const beat = nearestBeat(bar?.bar ?? null, menu.x);
+    const items: BarMenuItem[] = [];
+    if (single) items.push({ label: 'Edit', keys: 'double-click', run: () => setSelection({ bar: lo, beat, string: bar?.bar?.beats[beat ?? -1]?.notes[0]?.string }) });
+    if (ofRecording) {
+      items.push({ label: single ? 'Hear this bar of the recording' : 'Hear these bars of the recording', keys: 'R', run: () => hearRecording(lo, hi, null) });
+      if (single && beat !== null && beat > 0) {
+        items.push({ label: 'Insert bar line', keys: 'B', title: 'Put a bar line just before the note you right-clicked', run: () => startBarAt(lo, beat) });
+      }
+      if (single && bar?.tapped) {
+        items.push({
+          label: 'Remove bar line',
+          title: 'Take away the bar start you gave here: the bars around it are counted again',
+          run: () => {
+            const time = heardTime(recordingFile!, bar.id, 0) ?? recordingTime(timeline.bars[lo].start);
+            setSelection(null);
+            if (time !== null) untapBar(recordingFile!, time);
+          },
+        });
+      }
+    }
+    if (single && bar?.id && doc.edits[bar.id]) {
+      items.push({ label: 'Undo all edits to this bar', run: () => doc.revertBar(bar.system, lo - systems[bar.system].firstBar) });
+    }
+    if (!note) {
+      if (single && first!.index > 0) {
+        items.push({
+          label: bar?.lineBreak ? 'Remove new line' : 'New line',
+          title: bar?.lineBreak ? 'Let this bar follow on the line before, if it fits' : 'Start a new line of tab with this bar',
+          run: () => doc.setLineBreak(lo, !bar?.lineBreak),
+        });
+        items.push({ label: bar?.pageBreak ? 'Remove new page' : 'New page', run: () => doc.setPageBreak(lo, !bar?.pageBreak) });
+      }
+      items.push({ label: single ? `Delete bar ${label}` : `Delete bars ${label}`, keys: single ? undefined : 'Del', danger: true, run: () => deleteBars(lo, hi) });
+    }
+    if (hasCuts) items.push({ label: 'Restore deleted bars', title: 'Bring back every bar deleted', run: doc.restoreBars });
+    return (
+      <BarMenu
+        key={`${menu.bar}:${menu.at.x}:${menu.at.y}`}
+        at={menu.at}
+        heading={!single ? `Bars ${label}` : beat === null ? `Bar ${label}` : `Bar ${label} Beat ${beat + 1} of ${bar!.bar!.beats.length}`}
+        items={items}
+        section={!note && single ? { title: bar?.section ?? '', onChange: (title) => doc.setSection(lo, title) } : undefined}
+        note={note}
+        onClose={closeMenu}
+      />
+    );
+  })();
+
+  // Bar lines of the recording can be dragged onto a note.
+  const movable = useMemo(
+    () => new Set(recording ? score.bars.filter((b) => b.page >= recording.firstPage && b.page < recording.firstPage + recording.pageCount).map((b) => b.index) : []),
+    [recording, score],
+  );
+  const scoreRef = useRef(score);
+  scoreRef.current = score;
+  const dropRef = useRef(startBarAt);
+  dropRef.current = startBarAt;
+  const onBarLineDrop = useCallback(
+    (from: number, to: number, x: number) => dropRef.current(to, nearestBeat(scoreRef.current.bars[to]?.bar ?? null, x), from),
+    [],
+  );
+  const edited = useMemo(() => new Set(score.bars.filter((b) => b.id && doc.edits[b.id]).map((b) => b.index)), [score, doc.edits]);
+
 
   // Export and project saving.
   const [exportOpen, setExportOpen] = useState(false);
@@ -292,6 +662,15 @@ export default function App() {
       window.alert(`The project wasn't saved: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
+
+  // Keep the note being edited in view: stepping can go to another line, and edits to a
+  // recording or score file redraw it, which can move the bar.
+  useEffect(() => {
+    const el = scrollerRef.current?.querySelector('.selected-note') ?? scrollerRef.current?.querySelector('.selected-beat');
+    const view = scrollerRef.current?.getBoundingClientRect();
+    const at = el?.getBoundingClientRect();
+    if (el && view && at && (at.bottom < view.top || at.top > view.bottom)) el.scrollIntoView({ block: 'center' });
+  }, [systems, selection]);
 
   const barCount = systems.reduce((n, s) => n + s.bars.length, 0);
   const done = parse.filter((p) => p.status === 'done').length;
@@ -448,6 +827,27 @@ export default function App() {
         {recording && (
           <label
             className="instrument"
+            title="What finds the notes in recordings. The guitar model is trained on guitar and misses fewer notes, above all in chords; it takes longer. Compare by ear with the recording"
+          >
+            Notes by
+            <select
+              value={detector}
+              disabled={doc.loading}
+              onChange={(e) => {
+                const edited = doc.sources.some((src, i) => src.transcription && Object.keys(doc.edits).some((id) => id.startsWith(`${i}:`)));
+                if (edited && !window.confirm('Your corrections to notes in recordings will be lost. Save the project first if you want to keep them. Find the notes again?')) return;
+                setSelection(null);
+                void doc.setDetector(e.target.value as Detector);
+              }}
+            >
+              <option value="basic-pitch">Basic Pitch</option>
+              <option value="guitar">Guitar model</option>
+            </select>
+          </label>
+        )}
+        {recording && detector === 'basic-pitch' && (
+          <label
+            className="instrument"
             title="Keep the notes that were probably not played (quiet notes heard alongside louder ones, ringing notes heard again), which are left out otherwise. Compare by ear with the recording"
           >
             <input
@@ -458,19 +858,37 @@ export default function App() {
             All notes
           </label>
         )}
+        {recording && (
+          <>
+            <label className="toggle" title="Play each note of the tab as loud as it was heard, against the rest of the piece">
+              <input type="checkbox" checked={playVelocity} onChange={(e) => setPlayVelocity(e.target.checked)} />
+              Playback with velocity
+            </label>
+            <label className="toggle" title="Fret numbers of quiet notes light grey, loud ones black, against the rest of the piece">
+              <input type="checkbox" checked={shading.loudness} onChange={(e) => shade({ loudness: e.target.checked })} />
+              Show velocity
+            </label>
+            {detector === 'basic-pitch' && (
+              <label
+                className="toggle"
+                title="Fret numbers of notes that were probably not played red, sure ones black. With All notes, those that would be left out show too"
+              >
+                <input type="checkbox" checked={shading.confidence} onChange={(e) => shade({ confidence: e.target.checked })} />
+                Show confidence
+              </label>
+            )}
+          </>
+        )}
         {pages.length > 0 && (
           <>
-            <button
-              className={`button${editMode ? ' active' : ''}`}
-              aria-pressed={editMode}
-              onClick={() => {
-                setEditMode((m) => !m);
-                setSelection(null);
-              }}
-              title="Click a beat on the image to correct it"
-            >
-              {editMode ? 'Done editing' : 'Edit notes'}
-            </button>
+            <span className="undo-redo">
+              <button className="button" onClick={doc.undo} disabled={!doc.canUndo} aria-label="Undo" title="Undo the last change to notes, bars or bar lines (⌘Z / Ctrl+Z)">
+                ↶
+              </button>
+              <button className="button" onClick={doc.redo} disabled={!doc.canRedo} aria-label="Redo" title="Redo what was undone (⇧⌘Z / Ctrl+Shift+Z)">
+                ↷
+              </button>
+            </span>
             <label className="toggle">
               <input type="checkbox" checked={showNotes} onChange={(e) => setShowNotes(e.target.checked)} />
               Show notes
@@ -498,6 +916,24 @@ export default function App() {
           hear={media ? { value: hear, onChange: setHear } : undefined}
           loopBars={loopBars}
           onLoopBars={setLoopBars}
+          taps={
+            recordingFile && {
+              onTap,
+              waiting: taps.flat().length,
+              any: !!(recording?.transcription?.barTaps?.length || recording?.transcription?.placedTaps?.length || recording?.transcription?.barStarts?.length),
+              problem: tapProblem,
+              onUndo: doc.canUndoTaps(recordingFile)
+                ? () => {
+                    setSelection(null);
+                    doc.undo();
+                  }
+                : undefined,
+              onClear: () => {
+                setSelection(null);
+                doc.clearTaps(recordingFile);
+              },
+            }
+          }
         />
       )}
 
@@ -528,11 +964,18 @@ export default function App() {
                 systems={perPage[i].systems}
                 bars={perPage[i].bars}
                 showLayout={showLayout}
-                showNotes={showNotes || editMode}
+                showNotes={showNotes}
+                showEdited={!!selection}
                 onBarClick={clickable ? onBarClick : undefined}
-                clickTitle={editMode ? 'Edit this beat' : 'Play from here'}
-                selected={sel && sel.scoreBar.page === p.index ? { bar: selection!.bar, beat: sel.beat } : undefined}
+                onBarDoubleClick={clickable ? onBarDoubleClick : undefined}
+                onBarMenu={clickable ? onBarMenu : undefined}
+                clickTitle="Click: play from here · Double-click: edit the note · Right-click: bar menu"
+                selected={sel && sel.scoreBar.page === p.index ? { bar: selection!.bar, beat: sel.beat, string: selection!.string } : undefined}
+                edited={edited}
+                movable={movable}
+                onBarLineDrop={onBarLineDrop}
                 range={range}
+                taps={tapsByPage.get(p.index)}
                 registerCursor={registerCursor}
                 onReview={(index, action) =>
                   action === 'check' ? void doc.checkBars([index]) : doc.acceptBars([index])
@@ -543,7 +986,7 @@ export default function App() {
           )}
         </main>
 
-        {editMode && (
+        {selection && (
           range ? (
             <aside className="editor" aria-label="Bars">
               <header className="editor-head">
@@ -553,7 +996,11 @@ export default function App() {
                 <span className="spacer" />
                 <button className="mini" title="Close" onClick={() => setSelection(null)}>✕</button>
               </header>
+              {shownMessage && <p className="editor-message">{shownMessage}</p>}
               {barTools}
+              <p className="editor-keys">
+                <kbd>Del</kbd> delete them · <kbd>R</kbd> hear the recording · right-click for more · <kbd>Esc</kbd> close
+              </p>
             </aside>
           ) : sel ? (
             <BeatEditor
@@ -565,34 +1012,27 @@ export default function App() {
               label={barLabels[selection!.bar] ?? String(selection!.bar + 1)}
               stringNames={stringNames}
               canRevert={sel.canRevert}
-              onEdit={(fn, selectBeat) => {
-                doc.edit(sel.system.index, fn);
-                if (selectBeat !== undefined) setSelection({ bar: selection!.bar, beat: selectBeat });
+              string={selection!.string}
+              message={shownMessage}
+              onString={(string) => setSelection({ ...selection!, string })}
+              velocityOf={(n) => velocities.get(n)}
+              onEdit={(fn, selectBeat, key) => {
+                doc.edit(sel.system.index, fn, key);
+                if (selectBeat !== undefined) setSelection({ ...selection!, beat: selectBeat });
               }}
               onRevert={() => doc.revertBar(sel.system.index, sel.localBar)}
               {...joinTools!}
               onStep={stepBeat}
               onHear={() => sel.beat !== null && player.controls.playBeat(selection!.bar, sel.beat)}
+              onHearRecording={recordingFile && doc.barSource(selection!.bar)?.source.file === recordingFile ? hearSelected : undefined}
               onClose={() => setSelection(null)}
               barTools={barTools}
             />
-          ) : (
-            <aside className="editor editor-hint">
-              <p>Click a beat on the image to edit it.</p>
-              {doc.sources.some((src) => src.transcription || src.track !== undefined) && (
-                <p className="muted">Shift-click a second bar to select several, to delete them.</p>
-              )}
-              {hasCuts && (
-                <button className="button" onClick={doc.restoreBars} title="Bring back every bar deleted">
-                  Restore deleted bars
-                </button>
-              )}
-              <p className="muted">Bars outlined in red don't add up to their time signature.</p>
-              <p className="muted">Bars outlined in amber were read with low confidence: ask Claude to check them, or accept them.</p>
-            </aside>
-          )
+          ) : null
         )}
       </div>
+      {barMenu}
+      {message && !message.at && <div className="toast" role="status">{message.text}</div>}
 
       <TrackDialog request={trackRequest} />
       <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} />

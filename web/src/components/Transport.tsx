@@ -15,11 +15,22 @@ interface Props {
   hear?: { value: Hear; onChange(hear: Hear): void };
   loopBars: number;
   onLoopBars(bars: number): void;
+  /** Tapping the first beat of bars, when there's a recording. */
+  taps?: {
+    onTap(): void;
+    /** Taps not yet applied (playing), and whether there are any applied ones. */
+    waiting: number;
+    any: boolean;
+    /** Why the last tap did nothing, if so. */
+    problem: string | null;
+    onUndo?(): void;
+    onClear(): void;
+  };
 }
 
 const LOOP_CHOICES = [0, 1, 2, 4, 8];
 
-export function Transport({ state, controls, bpm, onBpm, program, onProgram, barLabel, hear, loopBars, onLoopBars }: Props) {
+export function Transport({ state, controls, bpm, onBpm, program, onProgram, barLabel, hear, loopBars, onLoopBars, taps }: Props) {
   const disabled = !state.ready || state.barCount === 0;
   // Let the user type freely; apply on Enter / blur.
   const [draft, setDraft] = useState(String(bpm));
@@ -36,7 +47,7 @@ export function Transport({ state, controls, bpm, onBpm, program, onProgram, bar
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
-      if (disabled || t.closest('input, select, textarea, button')) return;
+      if (disabled || t.closest('input, select, textarea, button') || e.metaKey || e.ctrlKey || e.altKey) return;
       const actions: Record<string, () => void> = {
         ' ': controls.playPause,
         ArrowLeft: controls.prevBar,
@@ -44,8 +55,10 @@ export function Transport({ state, controls, bpm, onBpm, program, onProgram, bar
         ArrowRight: controls.nextBar,
         Home: controls.toStart,
         End: controls.toEnd,
+        // Holding the key down is one tap.
+        ...(taps && { b: () => !e.repeat && taps.onTap() }),
       };
-      const act = actions[e.key];
+      const act = actions[e.key.length === 1 ? e.key.toLowerCase() : e.key];
       if (act) {
         e.preventDefault();
         act();
@@ -53,7 +66,7 @@ export function Transport({ state, controls, bpm, onBpm, program, onProgram, bar
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [controls, disabled, hear]);
+  }, [controls, disabled, hear, taps]);
 
   return (
     <div className="transport" role="toolbar" aria-label="Playback">
@@ -133,7 +146,7 @@ export function Transport({ state, controls, bpm, onBpm, program, onProgram, bar
         </span>
       )}
 
-      <label className="instrument" title="Play a few bars over and over, from the bar under the cursor">
+      <label className="instrument" title="Play a few bars over and over, from the bar under the cursor. Click another bar to play the loop from there">
         Loop
         <select value={loopBars} onChange={(e) => onLoopBars(Number(e.target.value))} disabled={disabled}>
           {LOOP_CHOICES.map((n) => (
@@ -148,6 +161,52 @@ export function Transport({ state, controls, bpm, onBpm, program, onProgram, bar
           </span>
         )}
       </label>
+
+      {taps && (
+        <span className="bar-taps">
+          <button
+            type="button"
+            className="button"
+            disabled={disabled}
+            title="Press B (or this) on the first beat of each bar while it plays. Bars are redrawn when you pause: the ones you tapped and those after, up to your next bar start. While paused, it starts a bar exactly at the note under the cursor, or takes that away again. Notes and timing don't change"
+            // Act on the press, not the release, and keep focus off the button.
+            onMouseDown={(e) => {
+              e.preventDefault();
+              if (e.button === 0) taps.onTap();
+            }}
+            onKeyDown={(e) => {
+              if (e.repeat || (e.key !== 'Enter' && e.key !== ' ')) return;
+              e.preventDefault();
+              taps.onTap();
+            }}
+          >
+            Bar starts here (B)
+          </button>
+          {taps.problem && (
+            <span className="error" role="alert">
+              {taps.problem}
+            </span>
+          )}
+          {taps.waiting > 0 ? (
+            <span className="muted" role="status">
+              {taps.waiting} tapped; pause to redraw
+            </span>
+          ) : (
+            <>
+              {taps.onUndo && (
+                <button type="button" className="button" onClick={taps.onUndo} title="Undo the last change to the bar starts you tapped">
+                  Undo taps
+                </button>
+              )}
+              {taps.any && (
+                <button type="button" className="button" onClick={taps.onClear} title="Forget every bar start you tapped: back to the bars as transcribed">
+                  Clear taps
+                </button>
+              )}
+            </>
+          )}
+        </span>
+      )}
 
       <label className="instrument">
         Sound

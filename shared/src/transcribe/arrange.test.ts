@@ -161,6 +161,20 @@ describe('arrange', () => {
     expect(bars.flatMap((b) => b.beats).every((b) => b.duration === 4 && !b.rest)).toBe(true);
   });
 
+  it('counts the beat from beatNotes, whichever notes are written', () => {
+    // Fast notes in threes, of which the notes written are every other first one: alone,
+    // those would be counted in 12/8 at half the speed.
+    const fast = Array.from({ length: 192 }, (_, i) => note(i * 0.125, i * 0.125 + 0.1, 52 + (i % 3), i % 3 ? 0.3 : 0.9));
+    const written = fast.filter((_, i) => i % 6 === 0);
+    const times = (d: Detection) => arrange(d, { tuning: STANDARD, timeSignature: [12, 8] }).places.map((p) => p.times);
+    const guitar: Detection = { ...detection(written, beats(12)), detector: 'guitar', beatNotes: fast };
+    const bar = (t: number[][]) => t[1][0] - t[0][0];
+    expect(bar(times(detection(fast, beats(12))))).toBeCloseTo(1.5);
+    expect(bar(times(guitar))).toBeCloseTo(1.5);
+    expect(bar(times({ ...guitar, beatNotes: undefined }))).toBeCloseTo(3);
+    expect(arrange(guitar, { tuning: STANDARD }).bars.flatMap((b) => b.beats).filter((b) => b.notes.length)).toHaveLength(written.length);
+  });
+
   it("leaves out notes the guitar can't play, without leaving a gap", () => {
     const notes = [note(0, 0.95, 52), note(0.2, 0.3, 90), note(1, 1.95, 30)];
     const { bars, warnings } = arrange(detection(notes), { tuning: STANDARD });
@@ -248,9 +262,10 @@ describe('arrange in compound time', () => {
 
   it('reports where each beat falls', () => {
     const r = arrange(compoundPiece(), { tuning: STANDARD, timeSignature: [12, 8] });
-    expect(r.beatTimes).toHaveLength(r.bars.length * 4 + 1);
-    expect(r.beatTimes[0]).toBeCloseTo(r.startTime);
-    expect(r.beatTimes[1] - r.beatTimes[0]).toBeCloseTo(0.45, 1);
+    expect(r.places).toHaveLength(r.bars.length);
+    expect(r.places.every((p) => p.times.length === 5)).toBe(true);
+    expect(r.places[0].times[0]).toBeCloseTo(r.startTime);
+    expect(r.places[0].times[1] - r.places[0].times[0]).toBeCloseTo(0.45, 1);
   });
 
   it('keeps every bar whole on random input in 6/8 and 9/8', () => {
@@ -315,5 +330,43 @@ describe('dropOvertones', () => {
     const power = [note(0, 2, 40, 0.85), note(0, 2, 47, 0.8), note(0, 2, 52, 0.7)];
     expect(dropOvertones(power)).toHaveLength(3);
     expect(dropOvertones([note(0, 1, 45, 0.8), note(0, 1, 57, 0.7)])).toHaveLength(2);
+  });
+});
+
+describe('what was heard of each note', () => {
+  it('keeps how loud each note was, by string', () => {
+    const notes = [note(0, 0.4, 64, 0.9), note(0, 0.4, 40, 0.3), note(0.5, 0.9, 59, 0.6), note(1, 1.4, 55, 0.5), note(1.5, 1.9, 50, 0.7)];
+    const { bars } = arrange(detection(notes), { tuning: STANDARD });
+    const heard = bars.flatMap((b) => b.beats.flatMap((x) => x.notes.map((n) => [n.string, n.fret, n.velocity])));
+    expect(heard).toEqual([
+      [1, 0, 0.9],
+      [6, 0, 0.3],
+      [2, 0, 0.6],
+      [3, 0, 0.5],
+      [4, 0, 0.7],
+    ]);
+    // Levels measured in the recording go with them; notes heard twice keep the louder.
+    const leveled = [{ ...note(0, 0.4, 64, 0.8), level: 12.5 }, { ...note(0.005, 0.3, 64, 0.8), level: 14 }, { ...note(0.5, 0.9, 59, 0.6), level: 9 }];
+    const withLevels = arrange(detection(leveled), { tuning: STANDARD }).bars.flatMap((b) => b.beats.flatMap((x) => x.notes.map((n) => n.level)));
+    expect(withLevels).toEqual([14, 9]);
+    // Notes without measured attacks have no chance.
+    expect(bars.flatMap((b) => b.beats.flatMap((x) => x.notes)).every((n) => n.chance === undefined)).toBe(true);
+  });
+
+  it('gives each note its chance of having been played, also when all are kept', () => {
+    const attack = { rise: 5, phaseMin: 1, phaseMean: 1.5 };
+    const notes: DetectedNote[] = [0, 0.5, 1, 1.5].flatMap((t) => [
+      { ...note(t, t + 0.45, 45, 0.8), ...attack },
+      { ...note(t + 0.01, t + 0.2, 57, 0.2), rise: 0.5, phaseMin: 0.1, phaseMean: 0.2 },
+    ]);
+    const chances = (keepUnlikely: boolean) =>
+      arrange(detection(notes), { tuning: STANDARD, keepUnlikely }).bars.flatMap((b) => b.beats.flatMap((x) => x.notes.map((n) => n.chance)));
+    const all = chances(true);
+    expect(all.length).toBeGreaterThan(0);
+    expect(all.every((c) => c !== undefined && c >= 0 && c <= 1)).toBe(true);
+    // Those left out by default were the doubtful ones.
+    const kept = chances(false);
+    expect(kept.every((c) => c! >= 0.4)).toBe(true);
+    expect(Math.min(...all.map((c) => c!))).toBeLessThanOrEqual(Math.min(...kept.map((c) => c!)));
   });
 });

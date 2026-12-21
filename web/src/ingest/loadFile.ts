@@ -7,6 +7,8 @@ pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 export interface Page {
   index: number;
   canvas: HTMLCanvasElement;
+  /** Pages we drew ourselves: what is on it, to tell whether drawing again changes it. */
+  content?: string;
 }
 
 /** Pixels per PDF point when drawing PDF pages. */

@@ -3,7 +3,7 @@
  * (see its cli.py). The helper hears the notes and beats; the browser turns those into
  * bars and frets (shared/src/transcribe), so changes there never need a re-run.
  *
- * Results are cached by the SHA-256 of the uploaded file: the detection JSON plus the
+ * Results are cached by the SHA-256 of the uploaded file: each detector's JSON plus the
  * mono AAC copy of the audio that projects keep.
  */
 import { spawn } from 'node:child_process';
@@ -12,7 +12,7 @@ import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { Detection, type TranscribeResponse } from '@tabpdfplay/shared';
+import { Detection, type Detector, type TranscribeResponse } from '@tabpdfplay/shared';
 
 export interface TranscribeServiceOptions {
   /** Folder of the Python project (server/transcribe). */
@@ -35,16 +35,16 @@ export class TranscribeService {
   constructor(private readonly opts: TranscribeServiceOptions) {}
 
   /** Transcribe the file at `file` (removed by the caller). */
-  async transcribe(file: string): Promise<TranscribeResponse> {
+  async transcribe(file: string, detector: Detector = 'basic-pitch'): Promise<TranscribeResponse> {
     const started = Date.now();
     const key = await sha256(file);
-    const jsonFile = path.join(this.opts.cacheDir, `${key}.json`);
+    const jsonFile = path.join(this.opts.cacheDir, detector === 'basic-pitch' ? `${key}.json` : `${key}.${detector}.json`);
     const audioFile = path.join(this.opts.cacheDir, `${key}.m4a`);
 
     let cached = true;
-    if (!(await exists(audioFile)) || !(await isCurrent(jsonFile))) {
+    if (!(await exists(audioFile)) || !(await isCurrent(jsonFile, detector))) {
       cached = false;
-      const run = this.queue.then(() => this.run(file, jsonFile, audioFile));
+      const run = this.queue.then(() => this.run(file, jsonFile, audioFile, detector));
       this.queue = run.catch(() => undefined);
       await run;
     }
@@ -55,12 +55,12 @@ export class TranscribeService {
     return { detection: detection.data, audio, cached, elapsedMs: Date.now() - started };
   }
 
-  private async run(input: string, jsonFile: string, audioFile: string): Promise<void> {
+  private async run(input: string, jsonFile: string, audioFile: string, detector: Detector): Promise<void> {
     await fs.mkdir(this.opts.cacheDir, { recursive: true });
     // Write to temporary names, so a failed run never leaves a half-written cache entry.
     const tmpJson = `${jsonFile}.${process.pid}.tmp`;
     const tmpAudio = `${audioFile}.${process.pid}.tmp.m4a`;
-    const helperArgs = [input, '--json-out', tmpJson, '--audio-out', tmpAudio, '--device', this.opts.device ?? 'auto'];
+    const helperArgs = [input, '--json-out', tmpJson, '--audio-out', tmpAudio, '--device', this.opts.device ?? 'auto', '--detector', detector];
     const [bin, args] = this.opts.command
       ? [this.opts.command, helperArgs]
       : ['uv', ['run', '--quiet', '--project', this.opts.projectDir, 'tabpdfplay-transcribe', ...helperArgs]];
@@ -111,12 +111,16 @@ function lastLines(text: string, n = 3): string {
 
 /**
  * Whether a cached detection exists and has everything the app now uses: entries from
- * before note attacks were measured are redone once.
+ * before note attacks (Basic Pitch; the guitar detector has none) or note levels were
+ * measured are redone once.
  */
-async function isCurrent(jsonFile: string): Promise<boolean> {
+async function isCurrent(jsonFile: string, detector: Detector): Promise<boolean> {
   try {
-    const body = JSON.parse(await fs.readFile(jsonFile, 'utf8')) as { notes?: { phaseMean?: number }[] };
-    return Array.isArray(body.notes) && body.notes.every((n) => typeof n.phaseMean === 'number');
+    const body = JSON.parse(await fs.readFile(jsonFile, 'utf8')) as { notes?: { phaseMean?: number; level?: number }[] };
+    return (
+      Array.isArray(body.notes) &&
+      body.notes.every((n) => typeof n.level === 'number' && (detector === 'guitar' || typeof n.phaseMean === 'number'))
+    );
   } catch {
     return false;
   }

@@ -9,11 +9,13 @@ interface Props {
   /** Single bar only: its section title and whether it starts a page. */
   section?: string;
   pageBreak?: boolean;
+  lineBreak?: boolean;
   /** The first bar of a recording can't start a new page (it already does). */
   canPageBreak: boolean;
   onDelete(): void;
   onSection(title: string): void;
   onPageBreak(on: boolean): void;
+  onLineBreak(on: boolean): void;
 }
 
 /** Deleting bars, and the section title and page break of a bar (recordings only). */
@@ -48,6 +50,15 @@ export function BarTools(p: Props) {
                 </label>
               </div>
               <div className="editor-row checks">
+                <label title={p.canPageBreak ? 'Start a new line of tab with this bar' : 'The first bar already starts a line'}>
+                  <input
+                    type="checkbox"
+                    checked={!!p.lineBreak}
+                    disabled={!p.canPageBreak}
+                    onChange={(e) => p.onLineBreak(e.target.checked)}
+                  />
+                  New line
+                </label>
                 <label title={p.canPageBreak ? 'Start a new page with this bar' : 'The first bar already starts a page'}>
                   <input
                     type="checkbox"
@@ -55,7 +66,7 @@ export function BarTools(p: Props) {
                     disabled={!p.canPageBreak}
                     onChange={(e) => p.onPageBreak(e.target.checked)}
                   />
-                  New page from this bar
+                  New page
                 </label>
               </div>
             </>

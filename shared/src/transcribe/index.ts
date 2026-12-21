@@ -5,3 +5,5 @@ export * from './arrange.ts';
 export * from './retrack.ts';
 export * from './metre.ts';
 export * from './repeats.ts';
+export * from './bars.ts';
+export * from './recut.ts';

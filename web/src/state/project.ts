@@ -148,6 +148,25 @@ export function decodeProject(json: string): ProjectState {
   };
 }
 
+/** What made the saved results of lines drawn from what's known (recordings, score files). */
+const DRAWN = new Set(['transcribed', 'score file']);
+
+/**
+ * Which saved result belongs to each line of a reopened project: its index in `results`, or
+ * null. Layout detection is deterministic, so lines found in images and PDFs are in the same
+ * order as when saved. Lines drawn from a recording or score file (`drawn`) may not be: a
+ * newer version of the app can draw them differently. They are drawn with their notes, so
+ * they don't need their saved results, only to be left out when matching the others.
+ * Returns undefined if the other lines can't be matched either.
+ */
+export function matchResults(drawn: boolean[], results: (ParseResponse | null)[]): (number | null)[] | undefined {
+  if (results.length === drawn.length) return results.map((_, i) => i);
+  const read = results.flatMap((r, i) => (r && DRAWN.has(r.backend) ? [] : [i]));
+  if (read.length !== drawn.filter((d) => !d).length) return undefined;
+  let k = 0;
+  return drawn.map((d) => (d ? null : read[k++]));
+}
+
 function isSavedTranscription(x: unknown): x is SavedTranscription {
   const t = x as SavedTranscription | undefined;
   const ts = t?.timeSignature;
@@ -157,11 +176,11 @@ function isSavedTranscription(x: unknown): x is SavedTranscription {
 
 const isTime = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 
-/** A transcription without any deleted stretches, titles or page breaks that don't make
+/** A transcription without any deleted stretches, titles, page breaks or taps that don't make
  *  sense (they're dropped rather than losing the whole recording). */
 function withValidMarks(t: SavedTranscription): SavedTranscription {
   // slowerBeat: an option (beats twice as long) no longer offered; such recordings are counted afresh.
-  const { cuts, sections, pageBreaks, keepAllNotes, slowerBeat: _, ...rest } = t as SavedTranscription & { slowerBeat?: unknown };
+  const { cuts, sections, pageBreaks, lineBreaks, keepAllNotes, barTaps, placedTaps, barLengths, barStarts, slowerBeat: _, ...rest } = t as SavedTranscription & { slowerBeat?: unknown };
   const out: SavedTranscription = rest;
   if (keepAllNotes === true) out.keepAllNotes = true;
   const okCuts = Array.isArray(cuts) ? cuts.filter((c) => Array.isArray(c) && c.length === 2 && isTime(c[0]) && isTime(c[1]) && c[0] <= c[1]) : [];
@@ -170,6 +189,16 @@ function withValidMarks(t: SavedTranscription): SavedTranscription {
   if (okCuts.length) out.cuts = okCuts;
   if (okSections.length) out.sections = okSections;
   if (okBreaks.length) out.pageBreaks = okBreaks;
+  const okLines = Array.isArray(lineBreaks) ? lineBreaks.filter(isTime) : [];
+  if (okLines.length) out.lineBreaks = okLines;
+  const okTaps = Array.isArray(barTaps) ? barTaps.filter((r) => Array.isArray(r) && r.length && r.every(isTime)) : [];
+  if (okTaps.length) out.barTaps = okTaps;
+  const okPlaced = Array.isArray(placedTaps) ? placedTaps.filter(isTime) : [];
+  if (okPlaced.length) out.placedTaps = okPlaced;
+  const okLengths = Array.isArray(barLengths) ? barLengths.filter((l) => isTime(l?.at) && isTime(l.ticks)) : [];
+  if (okLengths.length) out.barLengths = okLengths;
+  const okStarts = Array.isArray(barStarts) ? barStarts.filter(isTime) : [];
+  if (okStarts.length) out.barStarts = okStarts;
   return out;
 }
 
@@ -184,6 +213,8 @@ function validBarChanges(c: BarChanges | undefined): BarChanges | undefined {
   const sections = Object.entries(c.sections ?? {}).filter(([k, v]) => isBar(Number(k)) && typeof v === 'string');
   if (deleted.length) out.deleted = deleted;
   if (breaks.length) out.pageBreaks = breaks;
+  const lines = Array.isArray(c.lineBreaks) ? c.lineBreaks.filter(isBar) : [];
+  if (lines.length) out.lineBreaks = lines;
   if (sections.length) out.sections = Object.fromEntries(sections);
   return Object.keys(out).length ? out : undefined;
 }

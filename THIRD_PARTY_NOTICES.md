@@ -2909,6 +2909,8 @@ The Python helper in `server/transcribe` (used for audio and video) is installed
 | beat_this | MIT | https://github.com/CPJKU/beat_this | beat tracking; downloads its model checkpoint from its authors on first use |
 | PyTorch / torchaudio | BSD-3-Clause / BSD-2-Clause | https://github.com/pytorch/pytorch | runs beat_this |
 | ONNX Runtime | MIT | https://github.com/microsoft/onnxruntime | runs Basic Pitch's model |
+| piano_transcription_inference | MIT | https://github.com/qiuqiangkong/piano_transcription_inference | network and decoding for the guitar model |
+| Guitar model weights (Riley et al., GAPS 2024) | MIT; trained on GAPS, CC BY-NC-SA 4.0 | https://huggingface.co/xavriley/midi-transcription-models | the optional guitar note detector; downloaded on first use, not included here |
 | librosa | ISC | https://github.com/librosa/librosa | audio analysis |
 | NumPy | BSD-3-Clause | https://github.com/numpy/numpy |  |
 | SciPy | BSD-3-Clause | https://github.com/scipy/scipy | filters for measuring note attacks |

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fromWire, type ParseResponse } from '@tabpdfplay/shared';
-import { bytesToBase64, decodeProject, encodeProject, fileNameFor, isProjectFileName } from './project';
+import { bytesToBase64, decodeProject, encodeProject, fileNameFor, isProjectFileName, matchResults } from './project';
 
 const result: ParseResponse = {
   system: fromWire({ bars: [{ number: 1, time: '4/4', tempo: 105, beats: ['0.5 1 6:0'] }] }).system,
@@ -20,7 +20,7 @@ describe('project files', () => {
       files: [new File([a], 'page1.png', { type: 'image/png' }), new File([b], 'page2.pdf', { type: 'application/pdf' })],
       tracks: [undefined, 3],
       results: [result, null, result],
-      barChanges: [undefined, { deleted: [4, 5], sections: { 0: 'Intro', 7: '' }, pageBreaks: [6] }],
+      barChanges: [undefined, { deleted: [4, 5], sections: { 0: 'Intro', 7: '' }, pageBreaks: [6], lineBreaks: [3] }],
       edits: { '1:7': edited.bars[0] },
       tuning: [64, 59, 55, 50, 45, 38],
       bpm: 90,
@@ -34,7 +34,7 @@ describe('project files', () => {
     expect(back.results).toEqual([result, null, result]);
     expect(back.edits).toEqual({ '1:7': edited.bars[0] });
     expect(back.lineEdits).toBeUndefined();
-    expect(back.barChanges).toEqual([undefined, { deleted: [4, 5], sections: { 0: 'Intro', 7: '' }, pageBreaks: [6] }]);
+    expect(back.barChanges).toEqual([undefined, { deleted: [4, 5], sections: { 0: 'Intro', 7: '' }, pageBreaks: [6], lineBreaks: [3] }]);
     expect(back).toMatchObject({ tuning: [64, 59, 55, 50, 45, 38], bpm: 90, program: 29 });
   });
 
@@ -66,6 +66,20 @@ describe('project files', () => {
     const back = decodeProject(v2);
     expect(back.edits).toEqual({});
     expect(back.lineEdits).toEqual({ 0: edited });
+  });
+
+  it('matches saved results to lines when a recording or score file is now drawn on fewer or more lines', () => {
+    const heard = { ...result, backend: 'transcribed' };
+    const score = { ...result, backend: 'score file' };
+    // The same number of lines: one for one.
+    expect(matchResults([true, false], [heard, result])).toEqual([0, 1]);
+    // Only a recording, now a line shorter: nothing is needed from the saved lines.
+    expect(matchResults([true, true], [heard, heard, heard])).toEqual([null, null]);
+    // Image lines (one not read yet) around them keep their own results.
+    expect(matchResults([false, true, false, true, true, false], [result, heard, heard, null, score, result])).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(matchResults([false, true, false, true, false], [result, heard, heard, null, score, result])).toEqual([0, null, 3, null, 5]);
+    // Different image lines: no telling which is which.
+    expect(matchResults([false, false, true], [result, heard])).toBeUndefined();
   });
 
   it('rejects files that are not projects, and ignores a bad tuning', () => {
