@@ -6,9 +6,13 @@
  *  - frets: dark connected components centred on a string, classified against digit
  *    templates; neighbouring digits join into one number
  *  - ties: a parenthesis right before a number; legato: an arc between two numbers on a
- *    string with no parenthesis; slides: a short diagonal stroke after a number
+ *    string with no parenthesis, or over the bar line; slides: a short diagonal stroke after a number
+ *  - bends: an arrow from a number up over the staff, with "full", "1/2" ... above its head; a
+ *    second arrow down from there is the release
  *  - rhythm: under the staff, no stem = whole, a short stem = half, a full stem = quarter,
  *    and each flag or beam halves it; a dot to the right of the stem's foot adds a dot
+ *  - grace notes: a short stem with a stroke through it, as the scan cleaner draws them
+ *  - tuplets: a 3 or 6 in the gap of a bracket under the stems
  *  - rests: filled bars (whole/half) and taller glyphs (quarter/eighth) inside the staff
  *  - time signature (big stacked digits by the clef), tempo ("= 165" above), bar numbers
  *
@@ -17,7 +21,8 @@
  */
 import type { Pixels, StaffSystem } from '../layout.ts';
 import type { WireSystem } from '../wire.ts';
-import { DARK, ch, classify, components, cw, cx, cy, luminance, pageTemplates, type Component } from './glyphs.ts';
+import { DIGIT_CLASSES, readDigit } from './digitNet.ts';
+import { DARK, ch, classify, components, cw, cx, cy, luminance, type Component } from './glyphs.ts';
 
 /** Bars read with less confidence than this are flagged for checking. */
 export const LOW_CONFIDENCE = 0.7;
@@ -40,10 +45,12 @@ interface NoteMark {
   tie: boolean;
   legato: boolean;
   slide: '' | 's' | 'i' | 'o';
+  bend: string; // as in beat text: b2, b1r
   score: number;
 }
 
 interface RestMark {
+  c: Component;
   x: number;
   duration: number;
   score: number;
@@ -59,7 +66,8 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
 
   const lum = luminance(img);
   const mask = new Uint8Array(w * h);
-  for (let i = 0; i < w * h; i++) mask[i] = lum[i] < DARK ? 1 : 0;
+  // In the staff a little stricter: blur joins a fret to the brackets and arcs beside it.
+  for (let i = 0; i < w * h; i++) mask[i] = lum[i] < (i < Math.round(bottom + 0.1 * sp) * w ? DARK - 10 : DARK) ? 1 : 0;
 
   // Erase bar lines inside the staff so arcs crossing them stay separate glyphs.
   const barXs = [...new Set(layout.bars.flatMap((b) => [b.x0, b.x1]))];
@@ -112,6 +120,20 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
     return best;
   };
 
+  // Taking out a string can cut a blurred digit in two, above and below it: join such pieces.
+  for (const a of comps) {
+    const s = stringAt(cy(a));
+    if (ch(a) < 3 || ch(a) > 0.5 * sp || cw(a) > 0.8 * sp || a.y1 > lines[s] + 1 || a.y1 < lines[s] - 4) continue;
+    const b = comps.find(
+      (c) => c.y0 > a.y1 && c.y0 - a.y1 <= 6 && c.y0 >= lines[s] - 1 && ch(c) >= 3 && cw(c) < 0.8 * sp && c.y1 - a.y0 < 0.85 * sp
+        && Math.min(a.x1, c.x1) - Math.max(a.x0, c.x0) > 0.6 * Math.min(cw(a), cw(c)),
+    );
+    if (!b) continue;
+    for (let y = b.y0; y <= b.y1; y++) for (let x = b.x0; x <= b.x1; x++) if (labels[y * w + x] === b.id) labels[y * w + x] = a.id;
+    Object.assign(a, { x0: Math.min(a.x0, b.x0), x1: Math.max(a.x1, b.x1), y1: b.y1, area: a.area + b.area });
+    comps.splice(comps.indexOf(b), 1);
+  }
+
   // --- Glyphs inside the staff -------------------------------------------------------
   type Digit = { c: Component; s: number; d: number | 'x'; score: number };
   const digits: Digit[] = [];
@@ -137,7 +159,8 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
     const s = stringAt(cy(c));
     const onString = Math.abs(cy(c) - lines[s]) < 0.3 * sp;
 
-    if (gw > 0.9 * sp && gh < 0.9 * sp && gw > 2.5 * gh) {
+    // A short arc is thin; a short solid block is a rest.
+    if (gh < 0.9 * sp && gw > 2.5 * gh && (gw > 0.9 * sp || (gw > 0.55 * sp && c.area < 0.6 * gw * gh))) {
       arcs.push(c);
     } else if (gh >= 0.98 * sp && gw < 0.4 * sp) {
       parens.push(c);
@@ -160,13 +183,19 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
     }
   }
 
-  // Classify digits twice: against the font templates, then also against this image's own
-  // confident digits, which adapts to the printed font (e.g. a 5 that looks like a 6).
-  const first = candidates.map(({ c, s }) => ({ c, s, g: classify(c, labels, lum, w, '0123456789X') }));
-  const page = pageTemplates(first.filter((d) => d.g.margin > 0.12).map((d) => ({ glyph: d.g.glyph, c: d.c })), labels, lum, w);
-  for (const { c, s, g: g0 } of first) {
-    const g = page.length ? classify(c, labels, lum, w, '0123456789X', page) : g0;
-    digits.push({ c, s, d: g.glyph === 'X' ? 'x' : Number(g.glyph), score: Math.min(1, g.score + g.margin) });
+  // Words printed on the strings (BU, BD) pass for short rests, but a rest stands alone and
+  // in the middle of the staff.
+  const middle = (top + bottom) / 2;
+  const word = rests.filter(
+    (r) => r.duration >= 4 && (Math.abs(cy(r.c) - middle) > 1.25 * sp || rests.some((o) => o !== r && o.duration >= 4 && Math.abs(o.x - r.x) < 1.3 * sp)),
+  );
+  for (const r of word) rests.splice(rests.indexOf(r), 1);
+
+  for (const { c, s } of candidates) {
+    const g = readDigit(lum, w, h, cx(c), cy(c), sp);
+    // It is a digit by its shape: what the network takes for another sign is only less sure.
+    const best = g.glyph === '/' ? g.p.indexOf(Math.max(...g.p.slice(0, 11))) : DIGIT_CLASSES.indexOf(g.glyph);
+    digits.push({ c, s, d: best === 10 ? 'x' : best, score: g.p[best] });
   }
 
   // Digits on one string that touch (within a small gap) form one number.
@@ -180,7 +209,7 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
       prev.x = (prev.x0 + prev.x1) / 2;
       prev.score = Math.min(prev.score, d.score);
     } else {
-      notes.push({ string: d.s + 1, fret: d.d === 'x' ? 0 : d.d, dead: d.d === 'x', x: cx(d.c), x0: d.c.x0, x1: d.c.x1, tie: false, legato: false, slide: '', score: d.score });
+      notes.push({ string: d.s + 1, fret: d.d === 'x' ? 0 : d.d, dead: d.d === 'x', x: cx(d.c), x0: d.c.x0, x1: d.c.x1, tie: false, legato: false, slide: '', bend: '', score: d.score });
     }
   }
 
@@ -202,22 +231,60 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
     );
   }
   // Legato: an arc whose ends sit next to two notes on the same string, the right one untied.
-  for (const a of arcs) {
-    // Ties that cross a bar line are cut in two there; they never mean legato.
-    if (barXs.some((bx) => a.x0 - bx < 0.4 * sp && bx - a.x1 < 0.4 * sp)) continue;
-    // The arc's ends sit by the notes it joins, wherever it bows.
-    let sumY = 0;
-    let nY = 0;
+  const heightAt = (a: Component, x0: number, x1: number) => {
+    let sum = 0;
+    let n = 0;
     for (let y = a.y0; y <= a.y1; y++)
-      for (let x = a.x0; x <= a.x0 + 1; x++)
+      for (let x = x0; x <= x1; x++)
         if (labels[y * w + x] === a.id) {
-          sumY += y;
-          nY++;
+          sum += y;
+          n++;
         }
-    const s = stringAt(nY ? sumY / nY : cy(a));
-    for (const k of [s]) {
+    return n ? sum / n : cy(a);
+  };
+  const spans = arcs.map((a) => ({ x0: a.x0, x1: a.x1, y0: heightAt(a, a.x0, a.x0 + 1), y1: heightAt(a, a.x1 - 1, a.x1), parts: [a] }));
+  // An arc that crosses a bar line was cut in two there.
+  for (const bx of barXs)
+    for (const a of spans.filter((p) => p.x1 < bx && bx - p.x1 < 0.4 * sp)) {
+      const b = spans.find((p) => p.x0 > bx && p.x0 - bx < 0.4 * sp && Math.abs(p.y0 - a.y1) < 0.2 * sp);
+      if (!b) continue;
+      spans.splice(spans.indexOf(b), 1);
+      Object.assign(a, { x1: b.x1, y1: b.y1, parts: [...a.parts, ...b.parts] });
+    }
+  // A long slide that slants across its string was cut in two there.
+  const slant = (p: { x0: number; x1: number; y0: number; y1: number }) => (p.y1 - p.y0) / (p.x1 - p.x0);
+  for (const a of [...spans]) {
+    const b = spans.find((p) => p.x0 > a.x1 && p.x0 - a.x1 < 1.6 * sp && slant(a) * slant(p) > 0 && Math.abs(a.y1 + slant(a) * (p.x0 - a.x1) - p.y0) < 0.12 * sp);
+    if (!b || !spans.includes(a) || !lines.some((ly) => (ly - a.y1) * (ly - b.y0) < 0)) continue;
+    if ([a, b].some((p) => p.parts.length > 1 || Math.abs((p.y0 + p.y1) / 2 - heightAt(p.parts[0], Math.round((p.x0 + p.x1) / 2) - 1, Math.round((p.x0 + p.x1) / 2) + 1)) > 0.05 * sp)) continue;
+    const straight = { x0: a.x0, x1: b.x1, y0: a.y0, y1: b.y1, parts: [] as Component[] };
+    spans.splice(spans.indexOf(b), 1);
+    spans.splice(spans.indexOf(a), 1, straight);
+  }
+  for (const a of spans) {
+    // One that stops at a bar line goes on in another line of tab, or is the tail of a tie.
+    if (barXs.some((bx) => Math.abs(bx - a.x0) < 0.4 * sp || Math.abs(bx - a.x1) < 0.4 * sp)) continue;
+    const mid = Math.round((a.x0 + a.x1) / 2);
+    const part = a.parts.reduce<Component | null>((p, q) => (p && Math.abs(cx(q) - mid) >= Math.abs(cx(p) - mid) ? p : q), null);
+    const at = part ? Math.max(part.x0 + 1, Math.min(part.x1 - 1, mid)) : mid;
+    // The arc's ends sit by the notes it joins, wherever it bows.
+    const endY = a.y0;
+    const bow = part ? (a.y0 + a.y1) / 2 - heightAt(part, at - 1, at + 1) : 0; // up is positive
+    if (Math.abs(bow) < 0.05 * sp) {
+      // A long straight stroke: a slide, if it slants from one number to the next.
+      const k = stringAt((a.y0 + a.y1) / 2) + 1;
+      const from = notes.find((n) => n.string === k && Math.abs(a.x0 - n.x1) < 1.0 * sp);
+      const to = notes.find((n) => n.string === k && n !== from && Math.abs(n.x0 - a.x1) < 1.0 * sp);
+      if (Math.abs(a.y1 - a.y0) > 0.2 * sp && from && to && !to.tie) from.slide = 's';
+      continue;
+    }
+    const s = stringAt(endY);
+    // An arc above its notes can end nearer to the string above them, and the other way round.
+    const side = Math.sign(bow);
+    const past = (endY - lines[s]) * side > 0.35 * sp;
+    for (const k of past ? [s + side, s] : [s]) {
       const left = notes.find((n) => n.string === k + 1 && Math.abs(n.x1 - a.x0) < 0.8 * sp);
-      const right = notes.find((n) => n.string === k + 1 && Math.abs(n.x0 - a.x1) < 1.0 * sp);
+      const right = notes.find((n) => n.string === k + 1 && n !== left && Math.abs(n.x0 - a.x1) < 1.0 * sp);
       if (left && right && !right.tie) {
         left.legato = true;
         break;
@@ -237,6 +304,26 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
     }
     const next = notes.find((n) => n.string === s && n.x0 - sl.c.x1 >= -2 && n.x0 - sl.c.x1 < 0.8 * sp);
     if (next && sl.dir === '/' && !next.tie) next.slide = 'i';
+  }
+
+  // Bends: an arrow whose foot is right after a number and whose head is over the staff.
+  for (const c of comps) {
+    if (c.y0 > top - 0.9 * sp || c.y1 < top - 0.45 * sp || cw(c) > 2.8 * sp || cw(c) < 0.25 * sp) continue;
+    const row = (y: number) => {
+      const xs: number[] = [];
+      for (let x = c.x0; x <= c.x1; x++) if (labels[y * w + x] === c.id) xs.push(x);
+      return xs;
+    };
+    const tip = row(c.y0)[0];
+    const straight = row(c.y1)[0]; // or it stands right on the number
+    // A wide head on a thin line.
+    if (row(Math.min(c.y1, Math.round(c.y0 + 0.33 * sp))).filter((x) => Math.abs(x - tip) < 0.35 * sp).length < 0.22 * sp) continue;
+    const note = notes.find((n) => !n.dead && c.x0 - n.x1 >= 0 && c.x0 - n.x1 < 0.7 * sp && Math.abs(c.y1 - lines[n.string - 1]) < 0.35 * sp)
+      ?? notes.find((n) => !n.dead && straight >= n.x0 && straight <= n.x1 && lines[n.string - 1] - c.y1 > 0.35 * sp && lines[n.string - 1] - c.y1 < 0.8 * sp);
+    if (!note) continue;
+    const semitones = bendSize(tip, c.y0);
+    if (!semitones) log.push(`bend without a size at x=${Math.round(tip)}: taken for a full one`);
+    note.bend = `b${semitones || 2}${c.x1 - tip > 0.5 * sp ? 'r' : ''}`;
   }
 
   // --- Beats -------------------------------------------------------------------------
@@ -262,7 +349,7 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
   const zoneBottom = Math.min(h - 1, Math.round(bottom + 4 * sp));
   const dark = (x: number, y: number) => x >= 0 && x < w && y >= 0 && y < h && lum[y * w + x] < DARK;
 
-  const rhythm = (bx: number): { duration: number; dots: number; score: number } => {
+  const rhythm = (bx: number): { duration: number; dots: number; score: number; grace?: boolean } => {
     // Longest vertical run of ink in the zone near the beat's x.
     let best: { x: number; top: number; bot: number } | null = null;
     for (let x = Math.round(bx - 0.4 * sp); x <= Math.round(bx + 0.4 * sp); x++) {
@@ -281,6 +368,7 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
     }
     if (!best) return { duration: 1, dots: 0, score: 0.9 };
     const stem = best;
+    if (stem.top - bottom < 1.1 * sp && stem.bot - bottom < 2.4 * sp && struck(stem)) return { duration: 8, dots: 0, score: 0.9, grace: true };
     const dots = dotsRightOf(stem.x, stem.bot);
     if (stem.top - bottom > 1.1 * sp) return { duration: 2, dots, score: 0.9 };
     // Tails (flags or beams): ink runs crossing a column beside the stem, near its foot.
@@ -300,6 +388,18 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
     }
     return { duration: 4 * 2 ** Math.min(tails, 4), dots, score: tails > 2 ? 0.6 : 0.95 };
   };
+
+  // A stroke "/" through the stem: ink on its left, low, and on its right, high.
+  function struck(stem: { x: number; top: number; bot: number }) {
+    const at = (x: number) => {
+      const ys: number[] = [];
+      for (let y = stem.top; y <= stem.bot; y++) if (dark(x, y) && connected(stem.x, stem.bot, x, y)) ys.push(y);
+      return ys.length && ys.length < 0.4 * sp ? ys.reduce((a, b) => a + b) / ys.length : null;
+    };
+    const left = at(Math.round(stem.x - 0.18 * sp));
+    const right = at(Math.round(stem.x + 0.18 * sp));
+    return left !== null && right !== null && left - right > 0.2 * sp;
+  }
 
   // Two ink pixels in the rhythm zone belong to the same glyph (same component label).
   function connected(x0: number, y0: number, x1: number, y1: number) {
@@ -327,10 +427,17 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
     const prev = beats[(i < 0 ? beats.length : i) - 1];
     if (!prev || prev.rest || !prev.notes.length) continue;
     if (barXs.some((bx) => bx > prev.x && bx < x)) continue;
-    const notes = prev.notes.map((n) => ({ ...n, x, tie: true, legato: false, slide: '' as const, score: 0.6 }));
+    const notes = prev.notes.map((n) => ({ ...n, x, tie: true, legato: false, slide: '' as const, bend: '', score: 0.6 }));
     beats.splice(i < 0 ? beats.length : i, 0, { x, notes });
     log.push(`stem with no fret at x=${Math.round(x)}: read as a tied repeat of the chord before`);
   }
+
+  // Tuplets: a number in the gap of a bracket below the stems.
+  const tuplets = tupletSpans();
+  const tupletAt = (x: number) => {
+    const t = tuplets.find((t) => x >= t.x0 && x <= t.x1);
+    return t ? `t${t.n}` : '';
+  };
 
   // Palm mute: "P.M." with a dashed line above the staff covers the beats under it.
   const pmSpans = palmMuteSpans();
@@ -349,15 +456,16 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
       const pos = ((b.x - bar.x0) / span).toFixed(2);
       if (b.rest) {
         conf = Math.min(conf, b.rest.score);
-        return `${pos} ${b.rest.duration} R`;
+        return `${pos} ${b.rest.duration}${tupletAt(b.x)} R`;
       }
       const r = rhythm(b.x);
       conf = Math.min(conf, r.score, ...b.notes.map((n) => n.score));
       const ns = b.notes
         .sort((p, q) => p.string - q.string)
-        .map((n) => `${n.string}:${n.dead ? 'x' : n.fret}${n.tie ? 't' : ''}${n.legato && !n.slide ? 'h' : ''}${n.slide}`);
+        .map((n) => `${n.string}:${n.dead ? 'x' : n.fret}${n.tie ? 't' : ''}${n.legato && !n.slide ? 'h' : ''}${n.slide}${n.bend}`);
       const pm = pmSpans.some(([a, z]) => b.x >= a && b.x <= z) ? ' PM' : '';
-      return `${pos} ${r.duration}${'.'.repeat(r.dots)}${pm} ${ns.join(' ')}`;
+      const length = r.grace ? `g${r.duration}` : `${r.duration}${'.'.repeat(r.dots)}${tupletAt(b.x)}`;
+      return `${pos} ${length}${pm} ${ns.join(' ')}`;
     });
     bars.push({
       number: barNumber(bar.x0),
@@ -380,7 +488,8 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
       let y = y0;
       while (y <= zoneBottom && dark(x, y)) y++;
       if (y - y0 < 1.2 * sp) continue; // and be long
-      if (beats.some((b) => Math.abs(b.x - x) < 0.6 * sp)) continue;
+      // (the flag of a stem reaches further to its right)
+      if (beats.some((b) => b.x - x < 0.6 * sp && x - b.x < 0.95 * sp)) continue;
       if (barXs.some((bx) => Math.abs(bx - x) < 0.3 * sp)) continue;
       if (xs.length && x - xs[xs.length - 1] < 0.3 * sp) continue;
       xs.push(x);
@@ -388,9 +497,37 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
     return xs;
   }
 
+  /** Semitones from the words above a bend's arrow: full, 1/2, 1 1/2 ...; 0 if there are none. */
+  function bendSize(x: number, y: number): number {
+    const word = comps.filter((c) => c.y1 < y && c.y0 > y - 1.2 * sp && Math.abs(cx(c) - x) < 1.2 * sp && ch(c) > 0.3 * sp && ch(c) < sp).sort((a, b) => a.x0 - b.x0);
+    if (!word.length) return 0;
+    const slash = word.findIndex((c) => diagonal(c, labels, w) === '/');
+    const digit = (c?: Component) => (c ? Number(classify(c, labels, lum, w, '1234').glyph) : 0);
+    if (slash < 0) return word.length > 1 ? 2 : 2 * digit(word[0]);
+    const part = digit(word[slash - 1]) / (digit(word[slash + 1]) || 2);
+    return 2 * ((slash > 1 ? digit(word[slash - 2]) : 0) + part);
+  }
+
+  function tupletSpans(): { n: number; x0: number; x1: number }[] {
+    const below = comps.filter((c) => c.y0 > bottom + 1.8 * sp && c.y1 < bottom + 5.5 * sp);
+    const halves = below.filter((c) => cw(c) > 0.3 * sp && ch(c) < 0.7 * sp && cw(c) > ch(c));
+    const spans: { n: number; x0: number; x1: number }[] = [];
+    for (const c of below) {
+      if (ch(c) < 0.45 * sp || ch(c) > 1.1 * sp || cw(c) < 0.2 * sp || cw(c) > 0.9 * sp) continue;
+      const level = halves.filter((b) => b !== c && b.y1 > c.y0 && b.y0 < c.y1);
+      const left = level.find((b) => b.x1 < c.x0 && c.x0 - b.x1 < 0.6 * sp);
+      const right = level.find((b) => b.x0 > c.x1 && b.x0 - c.x1 < 0.6 * sp);
+      if (!left || !right) continue;
+      const g = classify(c, labels, lum, w, '0123456789');
+      if (g.score < 0.5 || (g.glyph !== '3' && g.glyph !== '6')) continue;
+      spans.push({ n: Number(g.glyph), x0: left.x0 - 0.2 * sp, x1: right.x1 + 0.2 * sp });
+    }
+    return spans;
+  }
+
   function palmMuteSpans(): [number, number][] {
     const dashes = comps
-      .filter((c) => c.y1 < top - 0.3 * sp && c.y0 > top - 3 * sp && ch(c) <= Math.max(3, 0.2 * sp))
+      .filter((c) => c.y1 < top - 0.3 * sp && c.y0 > top - 3 * sp && ch(c) <= Math.max(3, 0.3 * sp) && cw(c) > ch(c))
       .filter((c) => cw(c) >= 0.15 * sp && cw(c) <= 0.7 * sp)
       .sort((a, b) => a.x0 - b.x0);
     const spans: [number, number][] = [];
@@ -531,9 +668,9 @@ function restGlyph(c: Component, sp: number, lines: number[]): RestMark | null {
   // Whole rest hangs from the second line; half rest sits on the third.
   if (fillRatio > 0.8 && gw > 0.5 * sp && gw < 1.1 * sp && gh > 0.15 * sp && gh < 0.6 * sp) {
     const hangs = Math.abs(c.y0 - lines[1]) < Math.abs(c.y1 - lines[2]);
-    return { x: cx(c), duration: hangs ? 1 : 2, score: 0.85 };
+    return { c, x: cx(c), duration: hangs ? 1 : 2, score: 0.85 };
   }
-  if (gh > 1.4 * sp && gh < 3 * sp && gw < 1.0 * sp) return { x: cx(c), duration: 4, score: 0.75 };
-  if (gh > 0.8 * sp && gh <= 1.4 * sp && gw < 0.9 * sp) return { x: cx(c), duration: 8, score: 0.75 };
+  if (gh > 1.4 * sp && gh < 3 * sp && gw < 1.0 * sp) return { c, x: cx(c), duration: 4, score: 0.75 };
+  if (gh > 0.8 * sp && gh <= 1.4 * sp && gw < 0.9 * sp) return { c, x: cx(c), duration: 8, score: 0.75 };
   return null;
 }

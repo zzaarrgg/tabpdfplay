@@ -220,7 +220,7 @@ function ParsedNotes({ bar, system: s }: { bar: ScoreBar; system: SystemRef }) {
       {bar.bar!.beats.map((beat, i) => {
         const x = bar.x0 + beat.x * (bar.x1 - bar.x0);
         const dur =
-          `${beat.duration}${'.'.repeat(beat.dots)}` + (beat.tuplet ? `ₜ${beat.tuplet.n}` : '') + (beat.rest ? ' R' : '');
+          beat.grace ? 'g' : `${beat.duration}${'.'.repeat(beat.dots)}` + (beat.tuplet ? `ₜ${beat.tuplet.n}` : '') + (beat.rest ? ' R' : '');
         return (
           <g key={i}>
             {beat.notes.map((n) => (

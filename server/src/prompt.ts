@@ -35,7 +35,7 @@ export const SYSTEM_PROMPT = `You transcribe one system (one line) of Songsterr-
 - tempo: quarter-note BPM only if a tempo mark starts at this bar, otherwise null.
 - beats: left to right. Each beat is one string of space-separated tokens:
   1. x: where the beat sits in its bar, 0 = left bar line, 1 = right bar line, two decimals.
-  2. duration: 1 2 4 8 16 32 or 64, then "." for each dot, then "t3" if it is in a triplet ("tN:M" for N in the space of M).
+  2. duration: 1 2 4 8 16 32 or 64, then "." for each dot, then "t3" if it is in a triplet ("tN:M" for N in the space of M). Put "g" in front for a grace note (small, often with a slashed stem), which takes no time in the bar.
   3. optional PM and/or LR.
   4. R for a rest; otherwise one token per note: <string>:<fret> followed by any flags:
      t tied from the previous note · h hammer-on/pull-off to the next note on this string · s slide to the next note

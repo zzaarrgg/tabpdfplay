@@ -137,6 +137,7 @@ export function BeatEditor(p: Props) {
             </div>
             <div className="editor-row checks">
               <label><input type="checkbox" checked={beat.rest} onChange={(e) => editBeat((b) => setRest(b, e.target.checked))} /> Rest</label>
+              <label title="A quick note just before the next beat. It takes no time in the bar."><input type="checkbox" disabled={beat.rest} checked={!!beat.grace} onChange={(e) => editBeat((b) => ({ ...b, grace: e.target.checked }))} /> Grace</label>
               <label><input type="checkbox" checked={beat.palmMute} onChange={(e) => editBeat((b) => ({ ...b, palmMute: e.target.checked }))} /> P.M.</label>
               <label><input type="checkbox" checked={beat.letRing} onChange={(e) => editBeat((b) => ({ ...b, letRing: e.target.checked }))} /> Let ring</label>
             </div>

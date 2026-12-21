@@ -21,3 +21,6 @@ samples/
 *.tabplay.json
 
 scripts/out
+# Logs and other output of the scripts
+
+

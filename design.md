@@ -67,6 +67,9 @@ The pipeline for an image (or a PDF without readable text) is:
   That takes in the bar numbers, tempo, chord names, P.M. and let-ring marks above, and
   the rhythm row below.
 - Tested against 14 sample screenshots, plus a 2× upscaled copy to stand in for PDFs.
+- **Since then** the notes inside each line can also be read on this machine, with no
+  Claude call (`PARSER=local`, below). Claude stays the default and the checker for
+  doubtful bars.
 
 ### Which Claude: the CLI on the user's subscription by default
 - **Decision:** the server runs `claude -p` (Claude Code in headless mode) by default, using
@@ -165,6 +168,8 @@ The pipeline for an image (or a PDF without readable text) is:
   its screenshot in `samples/` and which line of it (`image`, `system`).
   `npm run eval:parse [--fresh] [name]` scores bars, rhythm, pitch and marks. The three
   golden lines and their screenshot aren't published (copyrighted tab).
+- `scripts/degrade-golden.py` makes low-res and scan-like copies of the golden strips;
+  `--golden golden-<style>` scores a reader on them.
 - **Lessons:**
   - Hand transcriptions can be wrong too. Bar 4 turned out to be on the B string, which a
     4× zoom confirmed.
@@ -180,7 +185,9 @@ The pipeline for an image (or a PDF without readable text) is:
   an x for dead notes), stems, beams counted per level at each stem, flags, dots, tuplet
   numbers with brackets, rest glyphs by size, time signature digits by outline
   fingerprint. Heads with no fret number under them are notes tied from the beat before.
-  Marks: P.M. text per beat, hammer-on arcs, slide lines, bend amounts over arrows.
+  Marks: P.M. text per beat, hammer-on arcs, slide lines, bend amounts over arrows. A
+  small head on a stem with a stroke through it is a grace note (the magazine scan cleaner
+  draws these; TuxGuitar prints no fret for one, so nothing is read there).
 - In the app, adding a PDF tries this first; if it finds 6-string tab with notes, the
   lines are marked read ("PDF text"), and a PDF that prints several tracks asks which
   one (bass staves are skipped). Otherwise the PDF goes the image route as before.
@@ -191,9 +198,9 @@ The pipeline for an image (or a PDF without readable text) is:
 - **Measuring:** `npm run eval:pdf -- --gp <folder of .gp5> --pdf <folder of PDFs>`
   scores each PDF against the .gp5 it was exported from (bars matched by number, beats
   aligned by notes; techniques as precision/recall). Songs are split by a hash of the name:
-  about 1 in 5 is held out and was run once, after tuning on the rest. `--offset/--limit`
+  about 1 in 5 is held out and was run twice, each time after tuning on the rest. `--offset/--limit`
   and `--json` with `--merge` run it in parts; `--confusion` lists rhythm mistakes.
-- **Result (2026-12-09, 458 TuxGuitar PDFs of a private collection of .gp5 files, 6-string tracks only):**
+- **Result (2026-12-09, hammer-ons and bends from tied notes added 2026-12-16; 458 TuxGuitar PDFs of a private collection of .gp5 files, 6-string tracks only):**
 
   | | Training (347 songs, 658 tracks) | Held out (95 songs, 182 tracks) |
   |---|---|---|
@@ -201,13 +208,13 @@ The pipeline for an image (or a PDF without readable text) is:
   | Notes right (string and fret) | 99.7% | 99.8% |
   | Beats with all notes right | 99.0% | 99.2% |
   | Rhythm right | 97.1% | 97.9% |
-  | Bars entirely right | 84.0% | 86.2% |
+  | Bars entirely right | 84.1% | 86.4% |
   | Tempo marks / time signatures | 98.2% / 98.9% | 98.2% / 99.5% |
   | Dead notes (precision / recall) | 100 / 99.9% | 100 / 99.9% |
   | Ties | 99.6 / 97.3% | 99.7 / 97.6% |
-  | Hammer-on / pull-off | 97.9 / 96.3% | 98.1 / 97.4% |
+  | Hammer-on / pull-off | 97.0 / 99.1% | 97.3 / 99.9% |
   | Slides | 94.3 / 77.9% | 94.0 / 84.0% |
-  | Bends (amount right when found) | 94.0 / 78.9% (98.2%) | 96.6 / 83.4% (98.6%) |
+  | Bends (amount right when found) | 93.8 / 80.2% (99.0%) | 96.6 / 84.3% (99.0%) |
   | Palm mute | 99.9 / 99.6% | 100 / 99.5% |
 
   16 of the 458 .gp5 files can't be opened by alphaTab (so not by the app either) and
@@ -217,6 +224,38 @@ The pipeline for an image (or a PDF without readable text) is:
   groups) are read as straight notes, the largest rhythm error; bend releases and slides
   that start on a tied note are often missed; a dead note with a slide is printed with
   its fret, not an x.
+
+### The local reader (`PARSER=local`, `shared/src/read/`)
+- **Decision:** a pixel reader with no login and no network, for Guitar Pro-style tab
+  (frets on the strings, rhythm as stems under the staff). It returns the same compact
+  format as Claude, so validation, snapping and the rest are shared.
+- Frets are dark shapes centred on a string, read by a small neural network that runs in
+  plain TypeScript (`digitNet.ts`, 96,000 weights in `digitWeights.ts`). It was trained on
+  digits of scanned magazines and drawn ones, made worse at random, by
+  `scripts/train-image-digits.py` (PyTorch in WSL). Other numbers are still matched
+  against templates. Rhythm comes from the stems, flags and beams under the staff; tuplets from a
+  3 or 6 in a bracket; grace notes from a short stem with a stroke through it; rests,
+  ties, hammer-on arcs, slides, time signature, tempo and bar numbers are read too.
+- Every reading has a score; the weakest in a bar is the bar's **confidence**. Bars under
+  0.7 are outlined in amber with **Ask Claude** and **Accept** buttons, and a dropdown
+  does all of them at once. Ask Claude re-reads only those bars, with `VERIFY_PARSER`
+  (default `claude-cli`). The PARSER backend does the checking when it is a Claude one.
+- **Scans:** a page on which no tab is found is cleaned and tried again (`findTab` in
+  `cleanScan.ts`): paper evened out to white, page turned straight, string and bar lines
+  drawn again in light grey. The app then shows the cleaned page.
+- Result on Breaking the Law (provisional golden set), bars / rhythm / frets / marks: clean
+  100 / 100 / 100 / 97%, low-res (91 ppi) 96 / 97 / 98 / 96%, scan-like 100 / 100 / 99 / 97%.
+  This song was used for tuning. Held-out results: `docs/low-res-and-scans.md`.
+- `PARSER=local-vlm` (experimental) asks a vision-language model through Ollama
+  (`OLLAMA_URL`, `VLM_MODEL`, default Qwen3-VL 8B) instead; it is still being measured.
+
+### Magazine scans (`scripts/clean-tab-scans.py`)
+- Scanned magazines are too uneven for the local reader, so a separate script retouches
+  them first: it straightens the page, reads rhythm from the notation staff (with
+  triplets and grace notes), sets frets it is sure of in clean type with a small digit
+  network, redraws hammer-ons and pull-offs as arcs, and draws Guitar Pro-style rhythm
+  under the tab. The cleaned PDF is then added to the app as usual.
+- How it works, its helper scripts and results on 11 songs: `docs/magazine-scan-cleaner.md`.
 
 ## Score model
 
@@ -327,7 +366,6 @@ The pipeline for an image (or a PDF without readable text) is:
 - **Known limits:**
   - Repeats play straight through, once.
   - Only the first voice is used.
-  - Grace notes are dropped.
   - The music font is set through an internal alphaTab field (`setMusicFontFamily`),
     which may need updating with future alphaTab versions.
 
@@ -598,10 +636,14 @@ recording ─► server/transcribe (Python, run by the server)     ─► shared
 
 ## Ideas not done yet
 
+- Magazine scans: slides, then bends; groups of 5 and 7; the 43 songs not yet cleaned.
+- The local reader for other tab styles (Songsterr screenshots, Guitar Pro PDFs) and as
+  the default reader.
 - Recordings: detecting bends, slides, hammer-ons and palm muting; a note detector
   trained for guitar (filtering can't raise recall); a finer control than All notes over
   how many doubtful notes to keep.
-- Play repeats and alternate endings for GP sources (and for screenshots that show them).
+- Play repeats and alternate endings for GP sources (and for screenshots that show them),
+  and voices after the first.
 - Loop any chosen range of bars (Loop now repeats 1, 2, 4 or 8 bars from the cursor).
 - Deleting bars, section titles and page breaks for images.
 - Remove or reorder sources in a project.

@@ -1,6 +1,18 @@
 # Local note identification: plan
 
-Status: proposal, updated 2026-12-09 with Ed's answers (section 0). No app code changed.
+Status: in progress. Written 2026-12-09 with Ed's answers (section 0); progress updated 2026-12-16.
+
+## Progress (2026-12-20)
+
+| # | Milestone | State |
+|---|---|---|
+| 0 | Measure first | Done for images: golden lines, `eval:parse` scores any backend, `scripts/degrade-golden.py` makes low-res and scan-like copies. Recording test sets not started |
+| 1 | PDF text layer | Done: `eval:pdf` on 458 TuxGuitar PDFs, 99.7% notes, 97% rhythm (design.md) |
+| 2 | Confidence + Send to Claude | Done: `PARSER=local` local reader (`shared/src/read/`, Breaking the Law: bars and rhythm 100%, frets 99%, marks 97%), amber low-confidence bars with Ask Claude / Accept, `VERIFY_PARSER` |
+| 3 | Local VLM baseline | In progress: `PARSER=local-vlm` (Qwen3-VL via Ollama) added; scoring under way |
+| 5 | Scan front end | Taken a different way, as a separate pre-processing script: `scripts/clean-tab-scans.py` deskews, finds staves, reads rhythm from the notation (triplets, grace notes), reads digits with a small network trained in WSL (ONNX), redraws hammer-ons, and hands the local reader a clean page. 11 magazine songs done; slides then bends next. See `docs/magazine-scan-cleaner.md` |
+| 4 | Synthetic data generator | Done for digits: labelled magazine digits plus digits drawn in open fonts, made worse at random, train the image reader's own network. Pages that look like scans are cleaned in the app. See `docs/low-res-and-scans.md`. Whole tab pages drawn with alphaTab were not needed for this |
+| 6-10 | | Not started |
 
 ## What "local" means here
 

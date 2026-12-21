@@ -22,7 +22,7 @@ export function updateBeat(sys: ParsedSystem, bar: number, beat: number, fn: (b:
 /** Beats must be either a rest or have notes; keep that true after any change. */
 function normalise(beat: Beat): Beat {
   if (beat.notes.length) return { ...beat, rest: false };
-  return { ...beat, rest: true };
+  return { ...beat, rest: true, grace: false };
 }
 
 /**
@@ -58,7 +58,7 @@ export function updateNote(beat: Beat, string: number, patch: Partial<Omit<Note,
 
 export function setRest(beat: Beat, rest: boolean): Beat {
   // Making a beat a rest clears its notes; un-resting an empty beat is a no-op.
-  return rest ? { ...beat, rest: true, notes: [] } : beat;
+  return rest ? { ...beat, rest: true, grace: false, notes: [] } : beat;
 }
 
 export function setRhythm(
