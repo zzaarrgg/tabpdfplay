@@ -180,8 +180,9 @@ Caveats: GP files are other people's transcriptions, not the original player's h
 | F3 | **Lead-aware fretting** | Shape states, technique constraints, speed and double-stop terms, audio string evidence in `fretting.ts`; weights fitted on the library | 1-1.5 weeks |
 | F4 | **Stretch: learned re-scorer** | Transformer re-ranking top Viterbi paths, if F3 plateaus | 1-2 weeks |
 | A5 | **Stretch: separation** | AnyStemDeck with a RoFormer guitar model as an optional step; measured with full-mix GP renders | 3-4 days |
+| A6 | **Slow recordings** | A "recorded at X% speed" choice when adding a recording (section 6a). The helper is unchanged; the arranger divides note and beat times by the speed so the tab is written at full tempo; playback uses the existing pitch-kept speed control so the slow take plays at full speed or as recorded | 1-2 days |
 
-Order: A0 first (everything depends on it). Then F1, F2, F3 (cheap, independent of new models, and visible right away in the tabs) alongside A1 and A2. Then A3, then A4, which is the longest and benefits from everything before it. A5 and F4 only if needed.
+Order: A0 first (everything depends on it). Then F1, F2, F3 (cheap, independent of new models, and visible right away in the tabs) alongside A1 and A2. Then A3, then A4, which is the longest and benefits from everything before it. A6 is small and goes in before Ed's slow recordings are used. A5 and F4 only if needed.
 
 ## 5. Testing
 
@@ -196,15 +197,32 @@ Order: A0 first (everything depends on it). Then F1, F2, F3 (cheap, independent 
 
 From Ed's GP library, so each has exact labels. Best is **a DI take of Ed playing a 30-60 s excerpt of each** (exactly matches the GP part, and gives DI and amp versions). Otherwise the isolated guitar from an official multitrack, or the original record for a solo where the guitar is loud.
 
-| Song | Why |
-|---|---|
-| Stevie Ray Vaughan - Texas Flood | Slow blues lead: bends, vibrato, double stops, box shifts |
-| Stevie Ray Vaughan - Pride and Joy | Hendrix-style mix of single notes, double stops and chords |
-| Gary Moore - Still Got The Blues | Sustained overdriven lead, wide bends, 3nps runs |
-| Pink Floyd - Comfortably Numb (2nd solo) | Bends and pre-bends with heavy sustain |
-| Iron Maiden - The Trooper | High gain, fast picked and legato lines, harmony lead |
-| Joe Satriani - Satch Boogie | Fast legato and 3nps, tapping |
-| Metallica - Nothing Else Matters | Clean arpeggios and lead in one song |
+### 6a. Recording slowly (Ed, 2026-12-21)
+
+Ed can record passages slower than the original and the app brings them up to speed. Not by time-stretching the audio (that smears attacks and adds artefacts the note model would hear), but by **dividing the detected note and beat times by the speed** (milestone A6). Slow playing also gives cleaner note starts and less overlap. Limits: keep to 60% or faster (much slower and notes decay unnaturally long between attacks); play to a click at the stated tempo so the speed is exact; record DI where possible, WAV, one take per passage, named like `Texas Flood bars 63-102 70%.wav`.
+
+### 6b. Passages to record
+
+Chosen by `scripts/pick-test-passages.py` (2026-12-21) from each song's lead track: runs of whole bars that last 30-60 s at the slow tempo, scored for variety of techniques and position changes and against fast notes. Bar numbers are the GP file's; tempos are the GP tempo at the passage. The first passage of each song is the main one; the second is optional. Speed is 70%, or 60% for the three hardest songs.
+
+| Song (GP track, time) | Speed | Passage (bars) | Click | Length | What it tests |
+|---|---|---|---|---|---|
+| SRV - Texas Flood (Lead, 3/4) | 70% | **63-102** (GP 182 bpm) | 127 bpm | 59 s | Slow blues phrasing: 12 bends, 18 vibrato, 14 hammer-ons/pull-offs, double stops |
+| | 70% | 270-309 (GP 168) | 118 bpm | 59 s | 23 bends, slides, double stops and chords, 7 position shifts (frets 2-14) |
+| Gary Moore - Still Got The Blues (Lead) | 70% | **21-30** (GP 82) | 57 bpm | 59 s | Easiest: slow melodic lead, bends, vibrato, slides |
+| | 70% | 70-78 (GP 84) | 59 bpm | 54 s | 30 bends, 19 hammer-ons/pull-offs, 5 shifts up to fret 20 |
+| Pink Floyd - Comfortably Numb (Lead, 4/4) | 70% | **36-46** (GP 63) | 44 bpm (or 88 in eighths) | 60 s | First solo: slides, bends, vibrato, 4 position shifts |
+| | 70% | 83-93 (GP 63) | 44 bpm | 59 s | Outro solo: bends, vibrato, legato, double stops |
+| Metallica - Nothing Else Matters (Lead, 6/4) | 70% | **3-19** (GP 143) | 100 bpm | 57 s | Clean intro: open-string arpeggios, hammer-ons, double stops |
+| | 70% | 116-132 (GP 143) | 100 bpm | 60 s | Solo: bends, chords mixed with lead, 4 shifts |
+| SRV - Pride and Joy (Lead, 4/4) | 60% | **60-77** (GP 125) | 75 bpm | 57 s | Hendrix-style mix: 44 double stops, 23 chords, bends, slides |
+| | 60% | 41-58 (GP 129) | 77 bpm | 57 s | Chord-heavy rhythm with fills: 61 chords, slides |
+| Iron Maiden - The Trooper (Combo, 4/4) | 60% | **86-109** (GP 162) | 97 bpm | 59 s | Distorted lead: 26 bends, 62 hammer-ons/pull-offs, 6 shifts up to fret 20 |
+| | 60% | 116-139 (GP 164) | 98 bpm | 59 s | Fast legato (65), double stops and power chords |
+| Joe Satriani - Satch Boogie (Combo, 4/4) | 60% | **12-43** (GP 217) | 130 bpm | 58 s | Legato (37), slides (18), bends, double stops |
+| | 60% | 58-89 (GP 217) | 130 bpm | 59 s | Hardest: 10 position shifts, 36 double stops, frets 2-20 |
+
+Suggested order, easiest first: Still Got The Blues 21-30, Comfortably Numb 36-46, Nothing Else Matters 3-19, Texas Flood 63-102, then the rest as far as is comfortable. Even three or four of these are useful. A passage can be shortened to 30 s (fewer bars) if a section is too hard; the bar range just needs to be in the file name.
 
 No Hendrix or classical pieces are in the library. For Hendrix, a GP file of "Little Wing" or "The Wind Cries Mary" with a recording would be the ideal test. For classical, GAPS covers testing, and the Forcione recording stays as the real check.
 
