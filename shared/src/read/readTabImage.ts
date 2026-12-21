@@ -26,6 +26,8 @@ import { DARK, ch, classify, components, cw, cx, cy, luminance, type Component }
 
 /** Bars read with less confidence than this are flagged for checking. */
 export const LOW_CONFIDENCE = 0.7;
+/** How sure the digit network must at least be that a digit touching the next is its 1 or 2. */
+const LEAD_FLOOR = 0.05;
 
 export interface LocalRead {
   bars: WireSystem['bars'];
@@ -135,7 +137,7 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
   }
 
   // --- Glyphs inside the staff -------------------------------------------------------
-  type Digit = { c: Component; s: number; d: number | 'x'; score: number };
+  type Digit = { c: Component; s: number; d: number | 'x'; score: number; p: number[] };
   const digits: Digit[] = [];
   const parens: Component[] = [];
   const arcs: Component[] = [];
@@ -195,16 +197,29 @@ export function readTabImage(img: Pixels, layout: StaffSystem): LocalRead {
     const g = readDigit(lum, w, h, cx(c), cy(c), sp);
     // It is a digit by its shape: what the network takes for another sign is only less sure.
     const best = g.glyph === '/' ? g.p.indexOf(Math.max(...g.p.slice(0, 11))) : DIGIT_CLASSES.indexOf(g.glyph);
-    digits.push({ c, s, d: best === 10 ? 'x' : best, score: g.p[best] });
+    digits.push({ c, s, d: best === 10 ? 'x' : best, score: g.p[best], p: [...g.p] });
   }
 
   // Digits on one string that touch (within a small gap) form one number.
   digits.sort((a, b) => a.s - b.s || a.c.x0 - b.c.x0);
   const notes: NoteMark[] = [];
+  let last: Digit | null = null; // the digit of the last note, while it is a single one
   for (const d of digits) {
     const prev = notes[notes.length - 1];
-    if (prev && prev.string === d.s + 1 && d.c.x0 - prev.x1 < 0.3 * sp && !prev.dead && d.d !== 'x' && prev.fret < 3) {
-      prev.fret = prev.fret * 10 + d.d;
+    const touches = prev && prev.string === d.s + 1 && d.c.x0 - prev.x1 < 0.3 * sp && !prev.dead && d.d !== 'x';
+    // A digit touching the next one is the 1 or 2 of a two-digit fret, even if a mark beside it
+    // (such as the end of a legato arc over a 1) made it look like another digit.
+    if (touches && prev.fret >= 3 && last && typeof d.d === 'number') {
+      const lead = 20 + d.d <= 24 && last.p[2] > last.p[1] ? 2 : 1;
+      if (last.p[lead] >= LEAD_FLOOR) {
+        prev.fret = lead;
+        prev.score = Math.min(prev.score, last.p[lead]);
+      }
+    }
+    const merge = touches && prev.fret < 3;
+    last = merge ? null : d;
+    if (merge) {
+      prev.fret = prev.fret * 10 + (d.d as number);
       prev.x1 = d.c.x1;
       prev.x = (prev.x0 + prev.x1) / 2;
       prev.score = Math.min(prev.score, d.score);
